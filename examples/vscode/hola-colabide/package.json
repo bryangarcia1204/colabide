@@ -1,0 +1,118 @@
+{
+  "name": "hola-colabide",
+  "displayName": "Hola ColabIDE",
+  "publisher": "colabide",
+  "version": "0.1.0",
+  "description": "Extensión de ejemplo (API de VS Code) para probar el host de ColabIDE",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "hola.saludar",
+        "title": "Saludar al proyecto",
+        "category": "Hola"
+      },
+      {
+        "command": "hola.preguntar",
+        "title": "Elegir una opción",
+        "category": "Hola"
+      },
+      {
+        "command": "hola.archivo",
+        "title": "Hola: decir qué archivo es",
+        "category": "Hola"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "hola.saludo": {
+          "type": "string",
+          "default": "Hola"
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "key": "ctrl+alt+h",
+        "command": "hola.saludar",
+        "when": "editorTextFocus"
+      },
+      {
+        "key": "ctrl+alt+u",
+        "command": "hola.archivo",
+        "when": "editorTextFocus && editorLangId == python"
+      },
+      {
+        "key": "ctrl+s",
+        "command": "hola.preguntar"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "hola.archivo",
+          "when": "resourceExtname == .py",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "hola.archivo",
+          "when": "!explorerResourceIsFolder"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "hola.archivo",
+          "when": "resourceLangId == python",
+          "group": "navigation"
+        }
+      ]
+    },
+    "snippets": [
+      {
+        "language": "python",
+        "path": "./snippets/python.json"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "hola.empezar",
+        "title": "Empezar con Hola ColabIDE",
+        "description": "Tres pasos para ver lo que aporta esta extensión.",
+        "steps": [
+          {
+            "id": "saludar",
+            "title": "Saluda al proyecto",
+            "description": "Pulsa **Ctrl+Alt+H** en el editor o búscalo en la paleta: [Saludar](command:hola.saludar).",
+            "media": {
+              "markdown": "media/saludar.md"
+            }
+          },
+          {
+            "id": "menu",
+            "title": "Clic derecho en un .py",
+            "description": "En el menú del editor o del explorador sale «Hola: decir qué archivo es»."
+          }
+        ]
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "hola",
+        "required": [
+          "saludo"
+        ],
+        "properties": {
+          "saludo": {
+            "type": "string"
+          }
+        }
+      }
+    ]
+  }
+}

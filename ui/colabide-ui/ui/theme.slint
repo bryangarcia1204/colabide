@@ -1,0 +1,45 @@
+// Paleta oscura inspirada en el tema por defecto de Zed (valores aproximados).
+export global Theme {
+    // Lo pone la UI al elegir tema (Ajustes → Editor); estos son los del tema oscuro.
+    in-out property <bool> light: false;
+    in-out property <color> bg: #282c33;
+    in-out property <color> panel: #2f343e;
+    in-out property <color> elevated: #3b414d;
+    in-out property <color> border: #464b57;
+    in-out property <color> text: #dce0e5;
+    in-out property <color> muted: #a9afbc;
+    in-out property <color> accent: #74ade8;
+    in-out property <color> ok: #a1c181;
+    in-out property <color> warn: #dec184;
+    in-out property <color> error: #d07277;
+    // Fondo al pasar el ratón y de la fila elegida.
+    in-out property <color> hover: #ffffff0d;
+    in-out property <color> selected: #37404f;
+    // Selección de texto y borde de los menús flotantes.
+    in-out property <color> selection: #3e4451;
+    in-out property <color> popup: #21252b;
+    // Barras de desplazamiento y otras capas encima (se usa con transparencia).
+    in-out property <color> overlay: #ffffff;
+    in-out property <color> shadow: #00000080;
+    in-out property <color> find: #e5c07b;
+    in-out property <color> added: #73c991;
+    in-out property <color> modified: #61afef;
+    in-out property <color> removed: #e06c75;
+    out property <string> mono: "JetBrains Mono";
+    out property <length> font-ui: 12px;
+    out property <length> font-small: 10px;
+}
+
+export component PanelHeader inherits Rectangle {
+    in property <string> title;
+    height: 26px;
+    Text {
+        x: 10px;
+        height: parent.height;
+        text: root.title;
+        color: Theme.muted;
+        font-size: Theme.font-small;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}

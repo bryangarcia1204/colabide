@@ -1,0 +1,57 @@
+# Extensión de ejemplo que sólo trae temas de color (sin código).
+# Instalar: colabide ext install examples/extensions/tema-arena
+# Luego: Ajustes → Editor → Tema → "Arena" o "Noche de arena".
+# Claves: las que falten se toman del tema base (dark o light).
+#   colors: bg panel elevated border text muted accent ok warn error hover selected
+#           selection popup overlay shadow find added modified removed
+#   syntax: text keyword type string comment number function macro variable constant interpolation
+
+id = "tema-arena"
+name = "Tema Arena"
+version = "0.1.0"
+description = "Un tema claro cálido y su versión oscura"
+
+[[themes]]
+id = "arena"
+name = "Arena"
+base = "light"
+
+[themes.colors]
+bg = "#fbf6ec"
+panel = "#f2ead9"
+elevated = "#e8dec9"
+border = "#d8ccb3"
+text = "#3d352a"
+muted = "#7a6e5d"
+accent = "#b5651d"
+selected = "#ecd9bd"
+selection = "#f0dcc0"
+popup = "#fffaf1"
+
+[themes.syntax]
+keyword = "#9c3d54"
+type = "#2f7d6d"
+string = "#5f7f2a"
+comment = "#a29680"
+function = "#b5651d"
+number = "#8a5a00"
+
+[[themes]]
+id = "noche"
+name = "Noche de arena"
+base = "dark"
+
+[themes.colors]
+bg = "#24201b"
+panel = "#2c2721"
+elevated = "#3a332b"
+border = "#4a4136"
+text = "#e8dfcf"
+muted = "#a99c88"
+accent = "#d9924a"
+selected = "#47392b"
+
+[themes.syntax]
+keyword = "#d68aa0"
+string = "#a9c47f"
+function = "#e0a86a"

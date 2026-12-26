@@ -1,0 +1,10 @@
+language = "C"
+include_guard = "COLABIDE_CORE_H"
+autogen_warning = "/* Generado por cbindgen desde crates/colabide-core. No editar a mano. */"
+usize_is_size_t = true
+
+[export]
+include = ["EventKind", "Status"]
+
+[enum]
+prefix_with_name = true

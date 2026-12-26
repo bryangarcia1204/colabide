@@ -1,0 +1,12 @@
+// Sólo para pruebas automáticas (COLABIDE_ESTADO): cada control dice dónde está.
+export global Geo {
+    in property <bool> on;
+    in property <int> tick;
+    callback place(string, length, length, length, length);
+}
+
+// Un clic en un botón, icono o fila de un panel saca el foco del editor (como VS Code): así salta
+// el guardado al perder el foco aunque esos controles no se queden con el foco.
+export global FocusHub {
+    callback leave();
+}

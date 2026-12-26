@@ -1,0 +1,497 @@
+// Gestionar IA: proveedores y claves, modelos y parámetros, uso y límites, historial de
+// conversaciones y qué puede leer la IA. La UI sólo edita y muestra: lo guarda colabide-go (ai.*)
+// y la clave nunca vuelve entera (sólo «…» y los 4 últimos caracteres).
+
+import { Theme } from "theme.slint";
+import { SmallButton } from "widgets.slint";
+import { Geo } from "geo.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct AiProvRow { id: string, name: string, kind: string, detail: string, key: string, active: bool }
+export struct AiModelRow { id: string, name: string, detail: string }
+export struct AiConvRow { id: string, title: string, detail: string }
+export struct AiMsgRow { role: string, text: string }
+
+export global AiAdmin {
+    in-out property <bool> open;
+    in-out property <string> tab: "prov";
+    in-out property <string> msg;
+    in property <bool> busy;
+    // Proveedores y cuentas
+    in property <[AiProvRow]> providers;
+    in property <string> env-key;
+    in-out property <string> p-id;
+    in-out property <string> p-name;
+    in-out property <int> p-kind;
+    in-out property <string> p-url;
+    in-out property <string> p-key;
+    in property <string> p-key-saved;
+    in-out property <string> test-msg;
+    // Proveedor cuya fila pide confirmar «Quitar» (vacío = ninguno).
+    in-out property <string> confirm-remove;
+    // Modelos y parámetros
+    in property <[string]> prov-names: ["Entorno (ANTHROPIC_API_KEY / ant auth login)"];
+    in-out property <int> prov-index;
+    in property <[AiModelRow]> models;
+    in property <[string]> chat-prov-names: ["Automático"];
+    in-out property <int> chat-prov-index;
+    // Tipo de cada entrada de chat-prov-names ("" = Claude, "openai", "ollama") y el de la elegida.
+    in property <[string]> chat-prov-kinds: [""];
+    out property <string> chat-kind: chat-prov-kinds[chat-prov-index];
+    // Cabecera del chat «API · …» según lo guardado (proveedor y modelo que usa de verdad).
+    in property <string> chat-label: "claude-opus-5-5";
+    // Temperatura (texto; sólo OpenAI/Ollama).
+    in-out property <string> temperature;
+    in-out property <string> model-chat;
+    in-out property <string> model-oc;
+    in-out property <int> effort-index;
+    in-out property <string> max-tokens;
+    // Uso y límites
+    in property <string> use-today;
+    in property <string> use-month;
+    in property <string> use-conv;
+    in property <[string]> rate-lines;
+    in-out property <string> limit-day;
+    in-out property <string> limit-month;
+    in-out property <bool> limit-block;
+    // Historial
+    in property <[AiConvRow]> convs;
+    in property <string> conv-sel;
+    in property <string> conv-title;
+    in property <[AiMsgRow]> conv-msgs;
+    in-out property <string> rename-text;
+    // Permisos: qué puede leer la IA
+    in-out property <bool> perm-file: true;
+    in-out property <bool> perm-sel: true;
+    in-out property <bool> perm-project: true;
+    in-out property <bool> perm-term: false;
+
+    callback shown();
+    callback prov-new();
+    callback prov-pick(string);
+    callback prov-save();
+    callback prov-clear-key();
+    callback prov-remove(string);
+    callback prov-test(string);
+    callback list-models();
+    callback use-model(string, bool);
+    callback cfg-save();
+    callback perms-changed();
+    callback conv-open(string);
+    callback conv-rename();
+    callback conv-delete(string);
+    callback conv-export(string);
+    callback conv-resume(string);
+}
+
+// Campo de texto que dice dónde está (pruebas con ratón y teclado reales).
+component AiEdit inherits LineEdit {
+    in property <string> geo-name;
+    property <int> geo-tick: Geo.tick;
+    font-size: Theme.font-ui;
+    init => { if (Geo.on) { Geo.place("edit:" + root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("edit:" + root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+}
+
+component AiCheck inherits CheckBox {
+    in property <string> geo-name;
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("check:" + root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("check:" + root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+}
+
+component AiTab inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    property <bool> on: AiAdmin.tab == root.key;
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("tab:ai:" + root.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("tab:ai:" + root.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    width: t.preferred-width + 16px;
+    t := Text { text: root.text; color: root.on ? Theme.text : Theme.muted; font-size: Theme.font-ui; vertical-alignment: center; }
+    if root.on: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.accent; }
+    TouchArea {
+        clicked => {
+            // El aviso de arriba era de la otra pestaña.
+            if (AiAdmin.tab != root.key) {
+                AiAdmin.msg = "";
+                AiAdmin.test-msg = "";
+                AiAdmin.confirm-remove = "";
+            }
+            AiAdmin.tab = root.key;
+        }
+    }
+}
+
+component AiHint inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+component AiLabel inherits Text {
+    width: 170px;
+    color: Theme.muted;
+    font-size: Theme.font-ui;
+    vertical-alignment: center;
+}
+
+// ---------------- proveedores y cuentas ----------------
+component AiProvPane inherits VerticalLayout {
+    spacing: 8px;
+    AiHint {
+        text: AiAdmin.env-key != ""
+            ? "Sin proveedor de Anthropic con clave, el chat por API usa ANTHROPIC_API_KEY del entorno (" + AiAdmin.env-key + ")."
+            : "Sin proveedor de Anthropic con clave, el chat por API usa ANTHROPIC_API_KEY o la sesión de «ant auth login».";
+    }
+    if AiAdmin.providers.length == 0: AiHint { text: "No hay proveedores configurados."; }
+    for p[pi] in AiAdmin.providers: Rectangle {
+        height: 34px;
+        background: AiAdmin.p-id == p.id ? Theme.selected : Theme.elevated;
+        border-radius: 4px;
+        property <int> geo-tick: Geo.tick;
+        init => { if (Geo.on) { Geo.place("ai-prov:" + pi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+        changed geo-tick => { if (Geo.on) { Geo.place("ai-prov:" + pi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 8px;
+            Text { text: p.name; color: Theme.text; font-weight: 700; vertical-alignment: center; overflow: elide; max-width: 180px; }
+            Text { text: p.kind; color: Theme.accent; font-size: Theme.font-small; vertical-alignment: center; }
+            Text { text: p.detail; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if p.active: Text { text: "chat"; color: Theme.ok; font-size: Theme.font-small; vertical-alignment: center; }
+            if AiAdmin.confirm-remove != p.id: VerticalLayout { alignment: center; SmallButton { text: "Editar"; clicked => { AiAdmin.prov-pick(p.id); } } }
+            if AiAdmin.confirm-remove != p.id: VerticalLayout { alignment: center; SmallButton { text: "Probar"; clicked => { AiAdmin.confirm-remove = ""; AiAdmin.prov-test(p.id); } } }
+            if AiAdmin.confirm-remove != p.id: VerticalLayout { alignment: center; SmallButton { text: "Quitar"; tint: Theme.error; clicked => { AiAdmin.confirm-remove = p.id; } } }
+            // Confirmación en la propia fila: se borra también la clave guardada.
+            if AiAdmin.confirm-remove == p.id: Text {
+                text: "¿Quitar " + p.name + (p.key != "" ? " y su clave?" : "?");
+                color: Theme.warn;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+            }
+            if AiAdmin.confirm-remove == p.id: VerticalLayout { alignment: center; SmallButton { text: "Sí, quitar"; tint: Theme.error; clicked => { AiAdmin.confirm-remove = ""; AiAdmin.prov-remove(p.id); } } }
+            if AiAdmin.confirm-remove == p.id: VerticalLayout { alignment: center; SmallButton { text: "Cancelar"; tint: Theme.muted; clicked => { AiAdmin.confirm-remove = ""; } } }
+        }
+    }
+    // El resultado de «Probar» sale sólo en la línea de aviso de arriba (AiAdmin.msg).
+    Rectangle { height: 1px; background: Theme.border; }
+    Text { text: AiAdmin.p-id == "" ? "Nuevo proveedor" : "Editar proveedor"; color: Theme.text; font-weight: 700; }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Tipo"; }
+        ComboBox {
+            horizontal-stretch: 1;
+            model: ["Anthropic (API de Claude)", "Compatible con OpenAI", "Ollama"];
+            current-index <=> AiAdmin.p-kind;
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("combo:ai-kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("combo:ai-kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Nombre"; }
+        AiEdit { geo-name: "ai-name"; horizontal-stretch: 1; text <=> AiAdmin.p-name; placeholder-text: "p. ej. Cuenta del trabajo"; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "URL base"; }
+        AiEdit {
+            geo-name: "ai-url";
+            horizontal-stretch: 1;
+            text <=> AiAdmin.p-url;
+            placeholder-text: AiAdmin.p-kind == 0 ? "https://api.anthropic.com (vacío = esta)" : AiAdmin.p-kind == 1 ? "https://api.openai.com/v1 o http://localhost:1234/v1" : "http://localhost:11434 (vacío = esta)";
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Clave de API"; }
+        AiEdit {
+            geo-name: "ai-key";
+            horizontal-stretch: 1;
+            text <=> AiAdmin.p-key;
+            input-type: password;
+            placeholder-text: AiAdmin.p-key-saved != "" ? "Guardada (" + AiAdmin.p-key-saved + "): vacío = conservarla" : AiAdmin.p-kind == 2 ? "Normalmente no hace falta" : "Pega aquí la clave";
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        SmallButton { text: "Guardar proveedor"; clicked => { AiAdmin.prov-save(); } }
+        if AiAdmin.p-id != "": SmallButton { text: "Nuevo"; tint: Theme.muted; clicked => { AiAdmin.prov-new(); } }
+        if AiAdmin.p-key-saved != "": SmallButton { text: "Olvidar clave"; tint: Theme.warn; clicked => { AiAdmin.prov-clear-key(); } }
+    }
+    AiHint { text: "La clave se guarda en el directorio de datos de esta instancia (ia/claves.json, permisos 0600; el proyecto no usa llavero del sistema). Nunca se muestra entera ni va a los registros. Por http sólo se manda a este equipo (localhost)."; }
+}
+
+// ---------------- modelos y parámetros ----------------
+component AiModelsPane inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        ComboBox {
+            horizontal-stretch: 1;
+            model: AiAdmin.prov-names;
+            current-index <=> AiAdmin.prov-index;
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("combo:ai-models-prov", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("combo:ai-models-prov", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+        }
+        VerticalLayout { alignment: center; SmallButton { text: AiAdmin.busy ? "Listando…" : "Listar modelos"; clicked => { if (!AiAdmin.busy) { AiAdmin.list-models(); } } } }
+    }
+    Rectangle {
+        height: 200px;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 4px;
+        msv := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+                width: max(msv.visible-width, self.min-width);
+                padding: 4px;
+                spacing: 2px;
+                alignment: start;
+                if AiAdmin.models.length == 0: AiHint { text: "Elige un proveedor y pulsa «Listar modelos» (Anthropic y compatibles con OpenAI: GET /v1/models; Ollama: /api/tags)."; }
+                for m[mi] in AiAdmin.models: Rectangle {
+                    height: 26px;
+                    background: mt.has-hover ? Theme.hover : transparent;
+                    property <int> geo-tick: Geo.tick;
+                    init => { if (Geo.on) { Geo.place("ai-model:" + mi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    changed geo-tick => { if (Geo.on) { Geo.place("ai-model:" + mi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    mt := TouchArea { }
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 4px;
+                        spacing: 8px;
+                        Text { text: m.id; color: AiAdmin.model-chat == m.id ? Theme.ok : Theme.text; font-family: Theme.mono; font-size: Theme.font-ui; vertical-alignment: center; overflow: elide; max-width: 260px; }
+                        Text { text: m.name; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; }
+                        Text { text: m.detail; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; SmallButton { text: "Para el chat"; clicked => { AiAdmin.use-model(m.id, false); } } }
+                        VerticalLayout { alignment: center; SmallButton { text: "Para opencode"; tint: Theme.muted; clicked => { AiAdmin.use-model(m.id, true); } } }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Proveedor del chat por API"; }
+        ComboBox { horizontal-stretch: 1; model: AiAdmin.chat-prov-names; current-index <=> AiAdmin.chat-prov-index; }
+    }
+    if AiAdmin.chat-kind != "": AiHint {
+        text: "El chat «API» usará este proveedor con el modelo de abajo (obligatorio). Si el modelo admite herramientas (function calling) podrá leer y editar archivos según los permisos; si no, chat sólo de texto y se avisa en el chat. El esfuerzo no se aplica.";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Modelo del chat (API)"; }
+        AiEdit { geo-name: "ai-model-chat"; horizontal-stretch: 1; text <=> AiAdmin.model-chat; placeholder-text: AiAdmin.chat-kind != "" ? "nombre del modelo (p. ej. llama3.1:8b)" : "claude-opus-5-5 (por defecto)"; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Modelo de opencode"; }
+        AiEdit { geo-name: "ai-model-oc"; horizontal-stretch: 1; text <=> AiAdmin.model-oc; placeholder-text: "proveedor/modelo (vacío = el de opencode)"; }
+    }
+    // El esfuerzo sólo existe en la API de Claude: con OpenAI/Ollama no se muestra.
+    if AiAdmin.chat-kind == "": HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Esfuerzo (API)"; }
+        ComboBox {
+            horizontal-stretch: 1;
+            model: ["Por defecto del modelo", "low", "medium", "high", "xhigh", "max"];
+            current-index <=> AiAdmin.effort-index;
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("combo:ai-effort", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("combo:ai-effort", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Máx. tokens de salida"; }
+        AiEdit { geo-name: "ai-max-tokens"; horizontal-stretch: 1; text <=> AiAdmin.max-tokens; placeholder-text: AiAdmin.chat-kind != "" ? "vacío = el límite del modelo (hasta 128000)" : "64000 (por defecto; hasta 128000)"; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Temperatura"; }
+        if AiAdmin.chat-kind != "": AiEdit { geo-name: "ai-temperature"; horizontal-stretch: 1; text <=> AiAdmin.temperature; placeholder-text: "de 0 a 2 (vacío = la del modelo)"; }
+        if AiAdmin.chat-kind == "": AiHint { horizontal-stretch: 1; text: "No se puede fijar con Claude: la API devuelve 400 con temperature en claude-opus-5-5 y los modelos actuales. Tampoco se usa budget_tokens: el esfuerzo es el control. (Con un proveedor compatible con OpenAI u Ollama sí.)"; }
+    }
+    HorizontalLayout {
+        alignment: start;
+        SmallButton { text: "Guardar parámetros"; clicked => { AiAdmin.cfg-save(); } }
+    }
+}
+
+// ---------------- uso y límites ----------------
+component AiUsagePane inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout { spacing: 8px; AiLabel { text: "Hoy"; } Text { text: AiAdmin.use-today; color: Theme.text; vertical-alignment: center; } }
+    HorizontalLayout { spacing: 8px; AiLabel { text: "Este mes"; } Text { text: AiAdmin.use-month; color: Theme.text; vertical-alignment: center; } }
+    HorizontalLayout { spacing: 8px; AiLabel { text: "Conversación actual"; } Text { text: AiAdmin.use-conv; color: Theme.text; vertical-alignment: center; } }
+    AiHint { text: "Calculado en este equipo con el campo usage de cada respuesta de la API (la entrada incluye la caché). Claude Code y opencode llevan su propia cuenta."; }
+    Rectangle { height: 1px; background: Theme.border; }
+    Text { text: "Límites de tasa (cabeceras de la última respuesta)"; color: Theme.text; font-weight: 700; }
+    if AiAdmin.rate-lines.length == 0: AiHint { text: "Aún no hay datos: aparecen al usar el chat por API, probar un proveedor o listar sus modelos (anthropic-ratelimit-*, x-ratelimit-*, retry-after)."; }
+    for l in AiAdmin.rate-lines: Text { text: l; color: l.starts-with("#") ? Theme.accent : Theme.text; font-family: Theme.mono; font-size: Theme.font-small; wrap: word-wrap; }
+    Rectangle { height: 1px; background: Theme.border; }
+    Text { text: "Tope local (opcional)"; color: Theme.text; font-weight: 700; }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Tokens al día"; }
+        AiEdit { geo-name: "ai-limit-day"; horizontal-stretch: 1; text <=> AiAdmin.limit-day; placeholder-text: "vacío = sin tope"; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AiLabel { text: "Tokens al mes"; }
+        AiEdit { geo-name: "ai-limit-month"; horizontal-stretch: 1; text <=> AiAdmin.limit-month; placeholder-text: "vacío = sin tope"; }
+    }
+    AiCheck { geo-name: "ai-limit-block"; text: "Bloquear el chat al llegar (si no, sólo avisa; al 80 % también avisa)"; checked <=> AiAdmin.limit-block; }
+    HorizontalLayout {
+        alignment: start;
+        SmallButton { text: "Guardar topes"; clicked => { AiAdmin.cfg-save(); } }
+    }
+}
+
+// ---------------- historial ----------------
+component AiHistoryPane inherits HorizontalLayout {
+    spacing: 10px;
+    Rectangle {
+        width: 280px;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 4px;
+        csv := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            VerticalLayout {
+                width: csv.visible-width;
+                padding: 4px;
+                spacing: 2px;
+                alignment: start;
+                if AiAdmin.convs.length == 0: AiHint { text: "Aún no hay conversaciones guardadas."; }
+                for c[ci] in AiAdmin.convs: Rectangle {
+                    height: 40px;
+                    border-radius: 4px;
+                    background: AiAdmin.conv-sel == c.id ? Theme.selected : ct.has-hover ? Theme.hover : transparent;
+                    property <int> geo-tick: Geo.tick;
+                    init => { if (Geo.on) { Geo.place("ai-conv:" + ci, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    changed geo-tick => { if (Geo.on) { Geo.place("ai-conv:" + ci, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    ct := TouchArea { clicked => { AiAdmin.conv-open(c.id); } }
+                    VerticalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        alignment: center;
+                        Text { text: c.title; color: Theme.text; overflow: elide; font-size: Theme.font-ui; }
+                        Text { text: c.detail; color: Theme.muted; overflow: elide; font-size: Theme.font-small; }
+                    }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 6px;
+        if AiAdmin.conv-sel == "": AiHint { text: "Elige una conversación para verla, renombrarla, exportarla a Markdown, borrarla o continuarla en el chat."; }
+        if AiAdmin.conv-sel != "": Text { text: AiAdmin.conv-title; color: Theme.text; font-weight: 700; overflow: elide; }
+        if AiAdmin.conv-sel != "": HorizontalLayout {
+            spacing: 6px;
+            AiEdit { geo-name: "ai-rename"; horizontal-stretch: 1; text <=> AiAdmin.rename-text; placeholder-text: "Nuevo nombre"; accepted => { AiAdmin.conv-rename(); } }
+            VerticalLayout { alignment: center; SmallButton { text: "Renombrar"; clicked => { AiAdmin.conv-rename(); } } }
+        }
+        if AiAdmin.conv-sel != "": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            SmallButton { text: "Continuar en el chat"; clicked => { AiAdmin.conv-resume(AiAdmin.conv-sel); } }
+            SmallButton { text: "Exportar a Markdown"; tint: Theme.muted; clicked => { AiAdmin.conv-export(AiAdmin.conv-sel); } }
+            SmallButton { text: "Borrar conversación"; tint: Theme.error; clicked => { AiAdmin.conv-delete(AiAdmin.conv-sel); } }
+        }
+        if AiAdmin.conv-sel != "": Rectangle {
+            vertical-stretch: 1;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 4px;
+            hsv := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    width: hsv.visible-width;
+                    padding: 8px;
+                    spacing: 8px;
+                    alignment: start;
+                    for m in AiAdmin.conv-msgs: VerticalLayout {
+                        spacing: 2px;
+                        Text { text: m.role == "user" ? "Tú" : "Asistente"; color: m.role == "user" ? Theme.accent : Theme.ok; font-size: Theme.font-small; font-weight: 700; }
+                        Text { text: m.text; color: Theme.text; font-size: Theme.font-ui; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- permisos ----------------
+component AiPermsPane inherits VerticalLayout {
+    spacing: 10px;
+    AiHint { text: "Qué puede leer la IA. Se respeta al montar lo que se manda con cada mensaje y las herramientas que se le ofrecen."; }
+    AiCheck { geo-name: "ai-perm-file"; text: "Archivo abierto (su ruta; sin el proyecto, también su contenido)"; checked <=> AiAdmin.perm-file; toggled => { AiAdmin.perms-changed(); } }
+    AiCheck { geo-name: "ai-perm-sel"; text: "Selección del editor"; checked <=> AiAdmin.perm-sel; toggled => { AiAdmin.perms-changed(); } }
+    AiCheck { geo-name: "ai-perm-project"; text: "Proyecto completo (listar, buscar, leer y editar cualquier archivo; servidores MCP)"; checked <=> AiAdmin.perm-project; toggled => { AiAdmin.perms-changed(); } }
+    AiCheck { geo-name: "ai-perm-term"; text: "Terminal (últimas líneas de la terminal abierta)"; checked <=> AiAdmin.perm-term; toggled => { AiAdmin.perms-changed(); } }
+    AiHint { text: "Sin el proyecto, el chat por API sólo puede leer y editar el archivo abierto. Con Claude Code y opencode se filtra el contexto que añade ColabIDE; sus propias herramientas siguen sus permisos."; }
+}
+
+export component AiAdminOverlay inherits Rectangle {
+    background: Theme.shadow;
+    TouchArea { }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(900px, parent.width - 40px);
+        height: min(660px, parent.height - 40px);
+        background: Theme.panel;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.border;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                Text { text: "GESTIONAR IA"; color: Theme.muted; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+                Rectangle { width: 8px; }
+                AiTab { text: "Proveedores"; key: "prov"; }
+                AiTab { text: "Modelos"; key: "models"; }
+                AiTab { text: "Uso y límites"; key: "usage"; }
+                AiTab { text: "Historial"; key: "hist"; }
+                AiTab { text: "Permisos"; key: "perms"; }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; SmallButton { text: "Cerrar"; tint: Theme.muted; clicked => { AiAdmin.open = false; } } }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            // Aviso de la última acción: el hueco está siempre, para que el formulario no salte.
+            Text {
+                height: 18px;
+                text: AiAdmin.msg;
+                color: AiAdmin.msg.starts-with("⚠") || AiAdmin.msg.starts-with("✗") ? Theme.warn : AiAdmin.msg.starts-with("✓") ? Theme.ok : Theme.muted;
+                overflow: elide;
+                vertical-alignment: center;
+                font-size: Theme.font-ui;
+            }
+            if AiAdmin.tab == "hist": AiHistoryPane { vertical-stretch: 1; }
+            if AiAdmin.tab != "hist": ai-sv := ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: max(ai-sv.visible-width, self.min-width);
+                    alignment: start;
+                    padding-right: 10px;
+                    if AiAdmin.tab == "prov": AiProvPane { }
+                    if AiAdmin.tab == "models": AiModelsPane { }
+                    if AiAdmin.tab == "usage": AiUsagePane { }
+                    if AiAdmin.tab == "perms": AiPermsPane { }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,153 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle, Geo } from "widgets.slint";
+
+// Gestor de extensiones al estilo VS Code: buscador, instaladas (activar/desactivar,
+// desinstalar), las de tu VS Code y la tienda Open VSX. Clic en una = su ficha (README).
+export struct ExtRow {
+    id: string,
+    name: string,
+    publisher: string,
+    version: string,
+    description: string,
+    // "header" (título de sección) | "installed" | "vscode" | "market"
+    section: string,
+    installed: bool,
+    disabled: bool,
+    main: bool,
+    has-icon: bool,
+    icon: image,
+    letter: string,
+    extra: string,
+    busy: bool,
+    // Primer tema de iconos que aporta (vacío si ninguno) y si es el que está en uso.
+    icon-theme: string,
+    icon-theme-on: bool,
+    // Qué de lo que aporta funciona en ColabIDE y qué todavía no.
+    supports: string,
+}
+
+export global Exts {
+    in-out property <string> query;
+    in property <[ExtRow]> rows;
+    in property <string> msg;
+    in property <bool> searching;
+    in property <string> selected;
+    // Aviso del host de extensiones: se cayó o hay versiones nuevas que esperan a reiniciar.
+    in property <string> restart-note;
+    // Hay host de extensiones de VS Code (runtime instalado) que se puede reiniciar.
+    in property <bool> can-restart;
+    callback filter(string);
+    callback search(string);
+    // install | market-install | remove | enable | disable | details | restart | refresh
+    callback act(string, string);
+    callback shown();
+    // Sección «Rendimiento»: CPU/RAM del host y de cada extensión (extperf.rs; una muestra cada 2 s
+    // sólo con la sección abierta) y el apagado por inactividad (vscode_idle_minutes de ui.json).
+    in-out property <bool> perf-open;
+    in property <string> perf-summary;
+    in property <[string]> perf-rows;
+    in property <string> perf-idle;
+    callback perf-toggle();
+    callback perf-idle-step(int);
+}
+
+component ExtItem inherits Rectangle {
+    in property <ExtRow> r;
+    height: 62px;
+    background: Exts.selected == r.id ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("ext:" + r.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("ext:" + r.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    ta := TouchArea { clicked => { Exts.act("details", r.id); } }
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 8px;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            y: 4px;
+            border-radius: 4px;
+            background: r.has-icon ? transparent : Theme.elevated;
+            if r.has-icon: Image { width: 36px; height: 36px; source: r.icon; image-fit: contain; }
+            if !r.has-icon: Text { text: r.letter; color: Theme.accent; font-size: 16px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: r.name; color: r.disabled ? Theme.muted : Theme.text; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+                Text { text: r.version; color: Theme.muted; font-size: Theme.font-small; }
+            }
+            Text { text: r.description; color: Theme.muted; font-size: Theme.font-small; overflow: elide; }
+            HorizontalLayout {
+                spacing: 4px;
+                Text { text: r.publisher + (r.extra != "" ? "  · " + r.extra : "") + (r.disabled ? "  · desactivada" : ""); color: Theme.muted; font-size: Theme.font-small; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                // Siempre visibles (no sólo al pasar el ratón): si no, desaparecen al ir a pulsarlos.
+                if r.busy: Text { text: "…"; color: Theme.muted; vertical-alignment: center; }
+                if !r.busy && r.section == "installed": SmallButton { text: r.disabled ? "Activar" : "Desactivar"; clicked => { Exts.act(r.disabled ? "enable" : "disable", r.id); } }
+                if !r.busy && r.section == "installed": SmallButton { text: "Desinstalar"; tint: Theme.error; clicked => { Exts.act("remove", r.id); } }
+                if !r.busy && r.section == "vscode": SmallButton { text: "Instalar"; clicked => { Exts.act("install", r.id); } }
+                if !r.busy && r.section == "market" && !r.installed: SmallButton { text: "Instalar"; clicked => { Exts.act("market-install", r.id); } }
+                if !r.busy && r.section == "market" && r.installed: Text { text: "instalada"; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component ExtSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "EXTENSIONES"; close => { root.close(); } }
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        ext-q := LineEdit {
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("edit:ext-search", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("edit:ext-search", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            placeholder-text: "Buscar (Intro: también en Open VSX)";
+            text <=> Exts.query;
+            edited(t) => { Exts.filter(t); }
+            accepted(t) => { Exts.search(t); }
+        }
+        if Exts.msg != "" || Exts.searching: Text { text: Exts.searching ? "Buscando en Open VSX…" : Exts.msg; color: Theme.muted; font-size: Theme.font-small; wrap: word-wrap; }
+        // Para y vuelve a arrancar el host (VS Code: «Restart Extension Host»).
+        if Exts.restart-note != "": Text { text: Exts.restart-note; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+        if Exts.can-restart: HorizontalLayout {
+            alignment: end;
+            SmallButton { text: "Reiniciar extensiones"; tint: Exts.restart-note != "" ? Theme.warn : Theme.accent; clicked => { Exts.act("restart", ""); } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            SmallButton { text: (Exts.perf-open ? "▾" : "▸") + " Rendimiento"; tint: Theme.muted; clicked => { Exts.perf-toggle(); } }
+        }
+        if Exts.perf-open: VerticalLayout {
+            spacing: 2px;
+            Text { text: Exts.perf-summary; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; }
+            for l in Exts.perf-rows: Text { text: l; color: Theme.muted; font-size: Theme.font-small; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 4px;
+                Text { text: Exts.perf-idle; color: Theme.muted; font-size: Theme.font-small; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                SmallButton { text: "−"; tint: Theme.muted; clicked => { Exts.perf-idle-step(-1); } }
+                SmallButton { text: "+"; tint: Theme.muted; clicked => { Exts.perf-idle-step(1); } }
+            }
+        }
+    }
+    ext-sv := ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            width: max(ext-sv.visible-width, self.min-width);
+            alignment: start;
+            for r in Exts.rows: VerticalLayout {
+                if r.section == "header": Rectangle {
+                    height: 24px;
+                    Text { x: 10px; text: r.name; color: Theme.muted; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+                }
+                if r.section != "header": ExtItem { r: r; }
+            }
+        }
+    }
+}

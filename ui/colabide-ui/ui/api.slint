@@ -1,0 +1,372 @@
+import { Geo } from "geo.slint";
+// Cliente de APIs (al estilo Thunder Client): panel lateral con colecciones, entornos e historial,
+// y la petición/respuesta en el centro. Las peticiones las hace colabide-go (api.*), no la UI.
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle } from "widgets.slint";
+import { ComboBox, LineEdit, TextEdit, ScrollView, ListView } from "std-widgets.slint";
+import { Db } from "db.slint";
+import { JsonCode } from "jsonview.slint";
+
+export struct ApiRow {
+    kind: string, // col | req | histhead | hist
+    name: string,
+    method: string,
+    detail: string,
+    col: int,
+    idx: int,
+    active: bool,
+}
+
+export struct ApiDiscRow {
+    method: string,
+    path: string,
+    detail: string,
+    head: bool,
+}
+
+export global Api {
+    in-out property <bool> open;
+    in property <[ApiRow]> rows;
+    in property <[string]> envs: ["Sin entorno"];
+    in-out property <int> env-index;
+    in property <[string]> collections: ["Peticiones"];
+    in-out property <int> col-index;
+    in-out property <int> method-index;
+    in-out property <string> url;
+    in-out property <string> name;
+    in-out property <string> params;
+    in-out property <string> headers;
+    in-out property <int> body-index;
+    in-out property <string> body;
+    in-out property <int> auth-index;
+    in-out property <string> auth-a;
+    in-out property <string> auth-b;
+    in-out property <int> auth-in;
+    in-out property <string> tab: "params";
+    in property <bool> busy;
+    in property <int> code;
+    in property <string> status;
+    in property <string> resp-info;
+    in property <string> resp-body;
+    in property <string> resp-headers;
+    in-out property <string> resp-tab: "body";
+    // Respuesta JSON: vista JSON como el editor (resp-tree; ui/jsonview.slint) o el texto tal cual.
+    in property <bool> resp-json;
+    in-out property <bool> resp-tree: true;
+    // «+ Nueva petición» lo cambia: el foco va a la URL (se ve que se abrió una petición nueva).
+    in-out property <int> focus-url;
+    in property <string> msg;
+    in property <string> where;
+    in-out property <bool> env-edit;
+    in-out property <string> env-text;
+    in-out property <bool> import-open;
+    in-out property <string> import-text;
+    in property <bool> guest;
+    // Descubrir: endpoints (o APIs) de una URL.
+    in-out property <bool> disc-open;
+    in-out property <string> disc-url;
+    in property <bool> disc-busy;
+    in property <string> disc-msg;
+    in property <[ApiDiscRow]> disc-rows;
+    in property <int> disc-count;
+    callback discover(string);
+    callback disc-pick(int);
+    callback disc-add-all();
+    callback shown();
+    callback new-request();
+    callback pick(ApiRow);
+    callback remove(ApiRow);
+    callback send();
+    callback cancel();
+    callback save();
+    callback copy-curl();
+    callback import(string);
+    callback env-picked(int);
+    callback env-save(string);
+    callback copy(string);
+    pure public function method-color(m: string) -> color {
+        return m == "GET" ? Theme.ok : m == "POST" ? Theme.warn : m == "DELETE" ? Theme.error : Theme.accent;
+    }
+}
+
+component Tab inherits Rectangle {
+    property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("tab:api:" + root.text, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("tab:api:" + root.text, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    width: t.preferred-width + 16px;
+    t := Text { text: root.text; color: root.on ? Theme.text : Theme.muted; font-size: Theme.font-ui; }
+    if root.on: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.accent; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component Hint inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+// ---------------- panel lateral ----------------
+export component ApiSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "CLIENTE DE APIS"; close => { root.close(); } }
+    // Todo el panel desplaza junto y al ancho visible (como Ajustes): si no, al abrir Descubrir o
+    // Importar el contenido no cabe, Slint lo aprieta y unas filas tapan los botones de otras.
+    api-sv := ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+        // Al ancho del panel, y desplazamiento horizontal sólo si algo no cabe (como Ajustes).
+        width: max(api-sv.visible-width, self.min-width);
+        alignment: start;
+        spacing: 4px;
+        VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 4px;
+            ComboBox {
+                min-width: 80px;
+                horizontal-stretch: 1;
+                model: Api.envs;
+                current-index <=> Api.env-index;
+                selected(v) => { Api.env-picked(self.current-index); }
+            }
+            SmallButton { y: 5px; text: "Variables"; tint: Api.env-edit ? Theme.accent : Theme.muted; clicked => { Api.env-edit = !Api.env-edit; } }
+        }
+        if Api.env-edit: VerticalLayout {
+            spacing: 4px;
+            TextEdit { height: 110px; text <=> Api.env-text; font-size: Theme.font-ui; }
+            Hint { text: "Una por línea: clave = valor. Úsalas como {{clave}}. Con ! delante (!token = …) se guarda sólo en tu equipo y no se comparte ni va a Git."; }
+            HorizontalLayout {
+                alignment: start;
+                SmallButton { text: "Guardar variables"; clicked => { Api.env-save(Api.env-text); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            SmallButton { text: "+ Nueva petición"; clicked => { Api.new-request(); } }
+            SmallButton { text: "Importar"; tint: Api.import-open ? Theme.accent : Theme.muted; clicked => { Api.import-open = !Api.import-open; } }
+            if !Api.guest: SmallButton { text: "Descubrir"; tint: Api.disc-open ? Theme.accent : Theme.muted; clicked => { Api.disc-open = !Api.disc-open; if (Api.disc-url == "") { Api.disc-url = Api.url; } } }
+        }
+        if Api.disc-open: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 4px;
+                LineEdit {
+                    min-width: 60px;
+                    horizontal-stretch: 1;
+                    text <=> Api.disc-url;
+                    placeholder-text: "https://api.ejemplo.com";
+                    font-size: Theme.font-small;
+                    accepted => { Api.discover(Api.disc-url); }
+                    property <int> geo-tick: Geo.tick;
+                    init => { if (Geo.on) { Geo.place("edit:disc-url", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    changed geo-tick => { if (Geo.on) { Geo.place("edit:disc-url", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                }
+                SmallButton { y: 5px; text: Api.disc-busy ? "Buscando…" : "Buscar"; clicked => { if (!Api.disc-busy) { Api.discover(Api.disc-url); } } }
+            }
+            Hint { text: Api.disc-msg != "" ? Api.disc-msg : "Busca la descripción que publique (OpenAPI/Swagger, GraphQL, WordPress) y lista sus endpoints; si no publica ninguna, te dice qué APIs responde."; }
+            if Api.disc-rows.length > 0: VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    alignment: start;
+                    SmallButton { text: "Añadir los " + Api.disc-count + " a una colección"; clicked => { Api.disc-add-all(); } }
+                }
+                Rectangle {
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: 4px;
+                    VerticalLayout {
+                        padding: 2px;
+                        for d[di] in Api.disc-rows: Rectangle {
+                            height: 22px;
+                            background: dt.has-hover && !d.head ? Theme.hover : transparent;
+                            property <int> geo-tick: Geo.tick;
+                            init => { if (Geo.on) { Geo.place("disc:" + di, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                            changed geo-tick => { if (Geo.on) { Geo.place("disc:" + di, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                            dt := TouchArea { clicked => { if (!d.head) { Api.disc-pick(di); } } }
+                            if d.head: Text { x: 6px; text: d.path; color: Theme.muted; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+                            if !d.head: HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 6px;
+                                Text { width: 52px; text: d.method; color: Api.method-color(d.method); font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                                Text { text: d.path; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; font-size: Theme.font-small; }
+                                if d.detail != "": Text { text: d.detail; color: Theme.muted; font-size: 10px; overflow: elide; vertical-alignment: center; max-width: 120px; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if Api.import-open: VerticalLayout {
+            spacing: 4px;
+            TextEdit { height: 90px; text <=> Api.import-text; font-size: Theme.font-small; }
+            Hint { text: "Pega un comando curl o el JSON de una colección o entorno de Postman o Thunder Client."; }
+            HorizontalLayout {
+                alignment: start;
+                SmallButton { text: "Importar"; clicked => { Api.import(Api.import-text); } }
+            }
+        }
+        if Api.msg != "": Hint { text: Api.msg; color: Theme.warn; }
+    }
+        VerticalLayout {
+            padding: 4px;
+            alignment: start;
+            for r[gi] in Api.rows: Rectangle { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("api:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("api:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("api:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("api:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                height: r.kind == "col" || r.kind == "histhead" ? 26px : 24px;
+                background: r.active ? Theme.selected : (rt.has-hover && (r.kind == "req" || r.kind == "hist") ? Theme.hover : transparent);
+                border-radius: 4px;
+                rt := TouchArea { clicked => { if (r.kind == "req" || r.kind == "hist") { Api.pick(r); } } }
+                if r.kind == "col" || r.kind == "histhead": Text {
+                    x: 6px;
+                    text: r.name;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if r.kind == "req" || r.kind == "hist": HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 6px;
+                    Text { width: 44px; text: r.method; color: Api.method-color(r.method); font-size: 9px; font-weight: 800; vertical-alignment: center; }
+                    Text { text: r.name; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    if r.detail != "": Text { text: r.detail; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+                    // Siempre a la vista (como en BD y Contenedores): si sólo salía con el «hover» de la
+                    // fila, al ir hacia la ✕ la fila perdía el hover, la ✕ desaparecía y no se podía pulsar.
+                    if r.kind == "req": Rectangle {
+                        width: 18px;
+                        Text { text: "✕"; color: xt.has-hover ? Theme.error : (rt.has-hover || r.active ? Theme.muted : Theme.border); font-size: Theme.font-small; }
+                        xt := TouchArea { clicked => { Api.remove(r); } }
+                    }
+                }
+            }
+            if Api.rows.length == 0: Hint { text: "Sin peticiones todavía. Crea una o importa un curl."; }
+        }
+    }
+    }
+}
+
+// ---------------- petición y respuesta (centro) ----------------
+export component ApiView inherits Rectangle {
+    background: Theme.bg;
+    property <int> focus-url: Api.focus-url;
+    changed focus-url => { url-edit.focus(); }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            height: 32px;
+            ComboBox { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("combo:api-method", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("combo:api-method", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                width: 110px;
+                model: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+                current-index <=> Api.method-index;
+            }
+            url-edit := LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:api-url", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:api-url", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                text <=> Api.url;
+                placeholder-text: "https://… o {{base}}/ruta";
+                accepted => { Api.send(); }
+            }
+            if !Api.busy: SmallButton { y: 5px; text: "  Enviar  "; tint: Theme.accent; clicked => { Api.send(); } }
+            if Api.busy: SmallButton { y: 5px; text: "Cancelar"; tint: Theme.warn; clicked => { Api.cancel(); } }
+            SmallButton { y: 5px; text: "Guardar"; tint: Theme.muted; clicked => { Api.save(); } }
+            SmallButton { y: 5px; text: "Copiar curl"; tint: Theme.muted; clicked => { Api.copy-curl(); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            height: 30px;
+            LineEdit { text <=> Api.name; placeholder-text: "Nombre de la petición"; }
+            ComboBox { width: 180px; model: Api.collections; current-index <=> Api.col-index; }
+            Text { text: Api.where; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            height: 26px;
+            alignment: start;
+            Tab { text: "Parámetros"; on: Api.tab == "params"; clicked => { Api.tab = "params"; } }
+            Tab { text: "Cabeceras"; on: Api.tab == "headers"; clicked => { Api.tab = "headers"; } }
+            Tab { text: "Cuerpo"; on: Api.tab == "body"; clicked => { Api.tab = "body"; } }
+            Tab { text: "Autenticación"; on: Api.tab == "auth"; clicked => { Api.tab = "auth"; } }
+        }
+        Rectangle {
+            vertical-stretch: 2;
+            if Api.tab == "params": VerticalLayout {
+                spacing: 4px;
+                TextEdit { text <=> Api.params; font-size: Theme.font-ui; }
+                Hint { text: "Una por línea: clave = valor (o clave: valor). Con # delante queda desactivada. Se añaden a la URL."; }
+            }
+            if Api.tab == "headers": VerticalLayout {
+                spacing: 4px;
+                TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:api-headers", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:api-headers", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Api.headers; font-size: Theme.font-ui; }
+                Hint { text: "Una por línea: Nombre: valor. Con # delante queda desactivada. Admite {{variables}}."; }
+            }
+            if Api.tab == "body": VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: start;
+                    height: 30px;
+                    ComboBox { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("combo:api-body", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("combo:api-body", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } width: 220px; model: ["Sin cuerpo", "JSON", "Texto", "XML", "Formulario (urlencoded)", "Multipart"]; current-index <=> Api.body-index; }
+                }
+                if Api.body-index > 0: TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:api-body", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:api-body", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Api.body; font-size: Theme.font-ui; }
+                if Api.body-index >= 4: Hint { text: "Un campo por línea: clave = valor."; }
+            }
+            if Api.tab == "auth": VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: start;
+                    height: 30px;
+                    ComboBox { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("combo:api-auth", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("combo:api-auth", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } width: 220px; model: ["Ninguna", "Bearer token", "Básica (usuario y contraseña)", "API key"]; current-index <=> Api.auth-index; }
+                }
+                if Api.auth-index == 1: LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:api-token", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:api-token", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Api.auth-a; placeholder-text: "Token (admite {{variables}})"; }
+                if Api.auth-index == 2: LineEdit { text <=> Api.auth-a; placeholder-text: "Usuario"; }
+                if Api.auth-index == 2: LineEdit { text <=> Api.auth-b; placeholder-text: "Contraseña"; input-type: password; }
+                if Api.auth-index == 3: LineEdit { text <=> Api.auth-a; placeholder-text: "Nombre (p. ej. X-API-Key)"; }
+                if Api.auth-index == 3: LineEdit { text <=> Api.auth-b; placeholder-text: "Valor (mejor {{variable}} con ! en tu equipo)"; }
+                if Api.auth-index == 3: HorizontalLayout {
+                    alignment: start;
+                    height: 30px;
+                    ComboBox { width: 220px; model: ["En una cabecera", "En la URL (query)"]; current-index <=> Api.auth-in; }
+                }
+                Hint { text: "Pon {{token}} y su valor real en «Variables» con ! delante (sólo en tu equipo). Si lo escribes tal cual, al guardar se mueve solo a tu entorno local."; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            height: 26px;
+            spacing: 12px;
+            Text {
+                text: Api.busy ? "Enviando…" : Api.status;
+                color: Api.code >= 200 && Api.code < 300 ? Theme.ok : Api.code >= 300 && Api.code < 400 ? Theme.accent : Api.code > 0 ? Theme.error : Theme.muted;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text { text: Api.resp-info; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Tab { text: "Respuesta"; on: Api.resp-tab == "body"; clicked => { Api.resp-tab = "body"; } }
+            Tab { text: "Cabeceras"; on: Api.resp-tab == "headers"; clicked => { Api.resp-tab = "headers"; } }
+            if Api.resp-tab == "body" && Api.resp-json: SmallButton { y: 2px; text: Api.resp-tree ? "Ver texto" : "Ver JSON"; tint: Theme.muted; clicked => { Api.resp-tree = !Api.resp-tree; } }
+            // Con la vista JSON, su propio «Copiar» (formateado) está en su barra.
+            if Api.resp-tab != "body" || !Api.resp-json || !Api.resp-tree: SmallButton { y: 2px; text: "Copiar"; tint: Theme.muted; clicked => { Api.copy(Api.resp-tab == "body" ? Api.resp-body : Api.resp-headers); } }
+        }
+        if Api.resp-tab != "body" || !Api.resp-json || !Api.resp-tree: TextEdit {
+            vertical-stretch: 3;
+            read-only: true;
+            text: Api.resp-tab == "body" ? Api.resp-body : Api.resp-headers;
+            font-size: Theme.font-ui;
+        }
+        // JSON como en el editor (números de línea, plegado, colores de VS Code); sólo las líneas
+        // visibles existen (ver ui/jsonview.slint y src/jsontree.rs).
+        if Api.resp-tab == "body" && Api.resp-json && Api.resp-tree: JsonCode {
+            vertical-stretch: 3;
+            slot: 2;
+            source: Api.resp-body;
+            geo-name: "api:json";
+        }
+    }
+}

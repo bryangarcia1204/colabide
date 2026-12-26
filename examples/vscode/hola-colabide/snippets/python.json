@@ -1,0 +1,22 @@
+{
+  "Función con docstring": {
+    "prefix": [
+      "holadef",
+      "hdef"
+    ],
+    "body": [
+      "def ${1:nombre}(${2:args}):",
+      "\t\"\"\"${3:Qué hace}. ($TM_FILENAME)\"\"\"",
+      "\t$0"
+    ],
+    "description": "Función con docstring (Hola ColabIDE)"
+  },
+  "Main": {
+    "prefix": "holamain",
+    "body": [
+      "if __name__ == \"__main__\":",
+      "\t${1:main()}"
+    ],
+    "description": "Punto de entrada"
+  }
+}

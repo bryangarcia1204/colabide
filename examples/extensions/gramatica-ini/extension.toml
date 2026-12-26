@@ -1,0 +1,9 @@
+id = "gramatica-ini"
+name = "Archivos INI"
+version = "0.1.0"
+description = "Resaltado de .ini y .cfg con una gramática TextMate (sin código)"
+
+[[textmate]]
+scope = "source.ini"
+path = "syntaxes/ini.tmLanguage.json"
+extensions = [".ini", ".cfg", ".desktop"]

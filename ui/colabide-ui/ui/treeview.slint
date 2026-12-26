@@ -1,0 +1,149 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle, Geo, FocusHub } from "widgets.slint";
+
+// Vistas de árbol de las extensiones de VS Code (TreeDataProvider): un botón por contenedor en la
+// barra de actividad y, en el panel izquierdo, el árbol de la vista elegida. Las filas se piden a
+// la extensión al desplegarlas (carga perezosa); la lista es plana (ListView) con sangría.
+
+// Contenedor de la barra de actividad que sólo tiene vistas de árbol (los que también tienen vistas
+// web usan el botón de las vistas web).
+export struct TvContainer { key: string, title: string, icon: image, has-icon: bool, mono: bool, letter: string }
+// Pestaña del panel: una vista del contenedor (árbol o web).
+export struct TvTab { id: string, name: string, web: bool }
+// Fila del árbol ya aplanada.
+export struct TvRow {
+    depth: int,
+    label: string,
+    description: string,
+    tooltip: string,
+    // 0 hoja, 1 plegable (plegada o desplegada según expanded)
+    collapsible: int,
+    expanded: bool,
+    loading: bool,
+    glyph: string,
+    has-icon: bool,
+    icon: image,
+    selected: bool,
+}
+
+export global Tv {
+    in property <[TvContainer]> containers;
+    in property <string> key;   // contenedor abierto
+    in property <string> title;
+    in property <[TvTab]> tabs;
+    in property <string> view;  // vista de árbol elegida
+    in property <[TvRow]> rows;
+    in property <string> msg;   // mensaje de la vista (setMessage), error o «cargando…»
+    in property <string> badge;
+    // Pestañas de árbol del contenedor web abierto (contenedores con vistas de los dos tipos).
+    in property <[TvTab]> wv-trees;
+    callback open(string);          // botón de un contenedor
+    callback pick(string);          // pestaña de una vista de árbol
+    callback pick-web(string);      // pestaña de una vista web del mismo contenedor
+    callback toggle(int);           // desplegar / plegar
+    callback click(int);            // clic en la fila (despliega y ejecuta su comando)
+    callback refresh();
+    callback shown-changed(bool);   // el panel se muestra u oculta
+}
+
+export component TreeSide inherits VerticalLayout {
+    callback close();
+    callback tip(bool, string, length, length);
+    PanelTitle { title: Tv.title + (Tv.badge != "" ? "  (" + Tv.badge + ")" : ""); close => { root.close(); } }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        alignment: start;
+        for t in Tv.tabs: SmallButton {
+            text: t.name;
+            tint: !t.web && t.id == Tv.view ? Theme.accent : Theme.muted;
+            clicked => {
+                if (t.web) {
+                    Tv.pick-web(t.id);
+                } else {
+                    Tv.pick(t.id);
+                }
+            }
+        }
+        SmallButton { text: "⟳"; tint: Theme.muted; clicked => { Tv.refresh(); } }
+    }
+    if Tv.msg != "": HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-bottom: 4px;
+        Text {
+            text: Tv.msg;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+    }
+    ListView {
+        vertical-stretch: 1;
+        for r[i] in Tv.rows: tvr := Rectangle {
+            height: 22px;
+            background: r.selected ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("tvrow:" + r.label, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("tvrow:" + r.label, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            ta := TouchArea {
+                clicked => {
+                    FocusHub.leave();
+                    Tv.click(i);
+                }
+                changed has-hover => {
+                    root.tip(self.has-hover && r.tooltip != "", r.tooltip, tvr.absolute-position.x + 24px, tvr.absolute-position.y + tvr.height + 2px);
+                }
+            }
+            HorizontalLayout {
+                padding-left: 6px + r.depth * 14px;
+                padding-right: 6px;
+                spacing: 4px;
+                // Flecha: sólo ella pliega sin ejecutar el comando de la fila.
+                Rectangle {
+                    width: 14px;
+                    if r.collapsible > 0: Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: r.loading ? "…" : (r.expanded ? "▾" : "▸");
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if r.collapsible > 0: TouchArea { clicked => { Tv.toggle(i); } }
+                }
+                if r.has-icon: Image {
+                    width: 16px;
+                    height: 16px;
+                    source: r.icon;
+                    image-fit: contain;
+                }
+                if !r.has-icon && r.glyph != "": Text {
+                    width: 16px;
+                    text: r.glyph;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: r.label;
+                    color: Theme.text;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if r.description != "": Text {
+                    text: r.description;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if r.description == "": Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}

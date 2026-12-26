@@ -1,0 +1,94 @@
+import { Geo } from "geo.slint";
+// Vista de la terminal: filas de tramos (texto + colores) ya calculados en Rust (src/terminal.rs).
+import { Theme } from "theme.slint";
+
+export struct TermSpan { col: int, len: int, text: string, fg: color, bg: color, bold: bool, underline: bool }
+export struct TermLine { spans: [TermSpan] }
+
+export component TermView inherits Rectangle {
+    in property <[TermLine]> lines;
+    in property <int> cursor-col;
+    in property <int> cursor-row;
+    in property <bool> cursor-visible;
+    in property <string> font;
+    in property <length> font-size: 13px;
+    callback key(string, bool, bool, bool) -> bool;
+    callback resized(int, int);
+    callback paste(string);
+    callback scrolled(int);
+    callback copy-all() -> string;
+
+    property <length> cw: metric-w.preferred-width / 10;
+    property <length> lh: metric-h.preferred-height / 4;
+    property <int> cols: max(2, floor((root.width - 12px) / root.cw));
+    property <int> rows: max(1, floor((root.height - 8px) / root.lh));
+    property <int> size-key: root.cols * 10000 + root.rows;
+    changed size-key => { root.resized(root.cols, root.rows); }
+    init => { root.resized(root.cols, root.rows); }
+
+    background: Theme.bg;
+    clip: true;
+    metric-w := Text { x: -10000px; opacity: 0; text: "MMMMMMMMMM"; font-family: root.font; font-size: root.font-size; }
+    metric-h := Text { x: -10000px; opacity: 0; text: "M\nM\nM\nM"; font-family: root.font; font-size: root.font-size; }
+    clip-in := TextInput { x: -10000px; width: 10px; opacity: 0; }
+
+    ta := TouchArea {
+        clicked => { fs.focus(); }
+        scroll-event(e) => {
+            root.scrolled(e.delta-y > 0 ? 3 : -3);
+            accept
+        }
+        mouse-cursor: text;
+    }
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "V" || event.text == "v")) {
+                clip-in.text = "";
+                clip-in.paste();
+                root.paste(clip-in.text);
+                return accept;
+            }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "C" || event.text == "c")) {
+                clip-in.text = root.copy-all();
+                clip-in.select-all();
+                clip-in.copy();
+                return accept;
+            }
+            if (root.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift)) {
+                return accept;
+            }
+            reject
+        }
+    }
+    for line[y] in root.lines: Rectangle {
+        x: 6px;
+        y: 4px + y * root.lh;
+        height: root.lh;
+        width: parent.width - 12px;
+        for s in line.spans: Rectangle {
+            x: s.col * root.cw;
+            width: s.len * root.cw;
+            background: s.bg;
+            Text {
+                x: 0;
+                text: s.text;
+                color: s.fg;
+                font-family: root.font;
+                font-size: root.font-size;
+                font-weight: s.bold ? 700 : 400;
+                vertical-alignment: center;
+            }
+            if s.underline: Rectangle { y: parent.height - 2px; height: 1px; background: s.fg; }
+        }
+    }
+    if root.cursor-visible: Rectangle {
+        x: 6px + root.cursor-col * root.cw;
+        y: 4px + root.cursor-row * root.lh;
+        width: fs.has-focus ? root.cw : root.cw;
+        height: root.lh;
+        background: fs.has-focus ? Theme.accent.with-alpha(0.55) : transparent;
+        border-width: fs.has-focus ? 0px : 1px;
+        border-color: Theme.accent;
+    }
+    public function focus-terminal() { fs.focus(); }
+}

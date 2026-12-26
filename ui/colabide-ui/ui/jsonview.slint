@@ -1,0 +1,266 @@
+// Vista JSON con el aspecto del editor de VS Code: números de línea, flechas de plegado (⌄ / ›),
+// colores Dark+/Light+, pares de corchetes por nivel y guías de sangría. Sólo existen las líneas
+// que se ven: Rust (src/jsontree.rs) da la ventana [first, first + count] cada vez que se desplaza,
+// así una respuesta enorme no crea miles de elementos. Se usa en el gestor de BD (Datos y
+// Resultados) y en la respuesta del cliente de APIs (cada sitio con su «slot»).
+
+import { Theme } from "theme.slint";
+import { SmallButton, Geo } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// Un trozo de una línea: kind es el índice en JsonUi.colors (ver jsontree::Tok).
+export struct JsonTok { text: string, kind: int }
+
+// Una línea visible: num = número en el texto entero (salta sobre lo plegado); fold: 0 nada,
+// 1 abre un objeto/array desplegado, 2 plegado; nested: cadena con JSON dentro.
+export struct JsonCodeLine { num: int, depth: int, fold: int, nested: bool, spans: [JsonTok] }
+
+// Lo que se ve de una vista: las líneas de la ventana (desde first), cuántas visibles hay en
+// total, el ancho de la más larga (cols), los dígitos del último número de línea, título y
+// «← Volver» (JSON anidado), ok/msg (no es JSON) y rev (cambia al cambiar de documento).
+export struct JsonCodeView {
+    lines: [JsonCodeLine],
+    first: int,
+    total: int,
+    cols: int,
+    digits: int,
+    title: string,
+    back: bool,
+    ok: bool,
+    msg: string,
+    rev: int,
+}
+
+export global JsonUi {
+    // Fuente y tamaño del editor (main.slint los copia de code-font y editor-font-size).
+    in-out property <string> font: "monospace";
+    in-out property <int> font-px: 13;
+    // Paleta (jsontree::palette): 0 puntuación, 1 claves, 2 cadenas, 3 números, 4 true/false/null,
+    // 5-7 corchetes por nivel, 8 «…» de lo plegado, 9 guías, 10 números de línea, 11 flechas,
+    // 12 línea bajo el ratón. Estos son los de Dark+; Rust pone los del tema activo.
+    in property <[color]> colors: [#d4d4d4, #9cdcfe, #ce9178, #b5cea8, #569cd6, #ffd700, #da70d6, #179fff, #8c8c8c, #404040, #858585, #c5c5c5, #ffffff0a];
+    // Una por vista: 0 Datos, 1 Resultados, 2 respuesta del cliente de APIs.
+    in property <[JsonCodeView]> views;
+    // (vista, texto): el texto de la vista cambió.
+    callback set-text(int, string);
+    // (vista, primera línea visible, cuántas caben).
+    callback window(int, int, int);
+    // (vista, línea visible): plegar o desplegar.
+    callback toggle(int, int);
+    callback fold-all(int, bool);
+    callback copy-all(int);
+    // (vista, línea visible, "linea" | "valor" | "ruta" | "anidado").
+    callback action(int, int, string);
+    callback back(int);
+    // (vista, texto, título): ver un JSON encima del actual (p. ej. el valor de una celda).
+    callback open-text(int, string, string);
+}
+
+export component JsonCode inherits Rectangle {
+    in property <int> slot;
+    // Texto que enseña la vista (Rust lo trocea sólo si cambió).
+    in property <string> source;
+    in property <string> geo-name;
+    property <JsonCodeView> v: JsonUi.views[root.slot];
+    property <length> fs: JsonUi.font-px * 1px;
+    // Ancho de carácter y altura de línea medidos como en el editor (misma fuente y tamaño).
+    property <length> cw: max(1px, metric-w.preferred-width / 10);
+    property <length> lh: max(1px, metric-h.preferred-height / 4);
+    property <length> num-w: max(3, root.v.digits) * root.cw + 14px;
+    property <length> fold-w: max(16px, root.cw * 2);
+    property <length> gutter: root.num-w + root.fold-w;
+    property <length> pad: 4px;
+    property <int> first: max(0, floor(-sv.content-y / root.lh));
+    property <int> count: max(1, ceil(sv.visible-height / root.lh) + 1);
+    property <int> rev: root.v.rev;
+    property <int> total: root.v.total;
+    property <int> geo-tick: Geo.tick;
+
+    background: Theme.bg;
+    clip: true;
+
+    changed source => { JsonUi.set-text(root.slot, root.source); }
+    changed first => { JsonUi.window(root.slot, root.first, root.count); }
+    changed count => { JsonUi.window(root.slot, root.first, root.count); }
+    // Documento nuevo (otra consulta, JSON anidado, «Volver»): arriba del todo.
+    changed rev => {
+        sv.content-y = 0px;
+        sv.content-x = 0px;
+    }
+    // Al plegar puede sobrar desplazamiento: que no se quede la vista en blanco.
+    changed total => {
+        if (-sv.content-y > max(0px, sv.content-height - sv.visible-height)) {
+            sv.content-y = -max(0px, sv.content-height - sv.visible-height);
+        }
+    }
+    init => {
+        JsonUi.set-text(root.slot, root.source);
+        JsonUi.window(root.slot, root.first, root.count);
+        if (Geo.on) { Geo.place(root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    }
+    changed geo-tick => { if (Geo.on) { Geo.place(root.geo-name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+
+    metric-w := Text { x: -10000px; opacity: 0; text: "MMMMMMMMMM"; font-family: JsonUi.font; font-size: root.fs; }
+    metric-h := Text { x: -10000px; opacity: 0; text: "M\nM\nM\nM"; font-family: JsonUi.font; font-size: root.fs; }
+
+    VerticalLayout {
+        // Barra mínima, sin recuadro.
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 6px;
+            if root.v.back: SmallButton { y: 3px; text: "← Volver"; tint: Theme.muted; clicked => { JsonUi.back(root.slot); } }
+            Text {
+                text: root.v.title;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            SmallButton { y: 3px; text: "Plegar todo"; tint: Theme.muted; clicked => { JsonUi.fold-all(root.slot, false); } }
+            SmallButton { y: 3px; text: "Desplegar todo"; tint: Theme.muted; clicked => { JsonUi.fold-all(root.slot, true); } }
+            SmallButton { y: 3px; text: "Copiar"; tint: Theme.muted; clicked => { JsonUi.copy-all(root.slot); } }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if !root.v.ok: Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                text: root.v.msg;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            sv := ScrollView {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                visible: root.v.ok;
+                content-height: max(self.visible-height, (root.v.total + 1) * root.lh);
+                content-width: max(self.visible-width, root.gutter + root.pad + root.v.cols * root.cw + 40px);
+
+                // Líneas de la ventana (las demás no existen).
+                for l[i] in root.v.lines: Rectangle {
+                    x: 0;
+                    y: (root.v.first + i) * root.lh;
+                    width: sv.content-width;
+                    height: root.lh;
+                    background: rta.has-hover ? JsonUi.colors[12] : transparent;
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem { title: "Copiar línea"; activated => { JsonUi.action(root.slot, root.v.first + i, "linea"); } }
+                            MenuItem { title: "Copiar valor"; activated => { JsonUi.action(root.slot, root.v.first + i, "valor"); } }
+                            MenuItem { title: "Copiar ruta"; activated => { JsonUi.action(root.slot, root.v.first + i, "ruta"); } }
+                            if l.nested: MenuItem { title: "Ver como JSON"; activated => { JsonUi.action(root.slot, root.v.first + i, "anidado"); } }
+                            if l.fold > 0: MenuSeparator { }
+                            if l.fold > 0: MenuItem { title: l.fold == 1 ? "Plegar" : "Desplegar"; activated => { JsonUi.toggle(root.slot, root.v.first + i); } }
+                            MenuSeparator { }
+                            MenuItem { title: "Copiar todo"; activated => { JsonUi.copy-all(root.slot); } }
+                        }
+                        rta := TouchArea { }
+                    }
+                    // Guías de sangría: una línea fina por nivel.
+                    for k in min(l.depth, 64): Rectangle {
+                        x: root.gutter + root.pad + k * 2 * root.cw;
+                        y: 0;
+                        width: 1px;
+                        height: root.lh;
+                        background: JsonUi.colors[9];
+                    }
+                    HorizontalLayout {
+                        x: root.gutter + root.pad + l.depth * 2 * root.cw;
+                        y: 0;
+                        width: self.preferred-width;
+                        height: root.lh;
+                        spacing: 0;
+                        alignment: start;
+                        for s in l.spans: Text {
+                            text: s.text;
+                            color: JsonUi.colors[s.kind];
+                            font-family: JsonUi.font;
+                            font-size: root.fs;
+                            vertical-alignment: center;
+                        }
+                        // Cadena con JSON dentro (típico de columnas de MySQL): verla como JSON.
+                        if l.nested: Rectangle {
+                            width: nbt.preferred-width + 18px;
+                            Rectangle {
+                                x: 8px;
+                                y: 2px;
+                                width: parent.width - 8px;
+                                height: parent.height - 4px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: JsonUi.colors[9];
+                                background: nta.has-hover ? Theme.hover : transparent;
+                                nbt := Text {
+                                    text: "{ } ver JSON";
+                                    color: JsonUi.colors[10];
+                                    font-size: Theme.font-small;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                nta := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { JsonUi.action(root.slot, root.v.first + i, "anidado"); }
+                                }
+                            }
+                            init => { if (Geo.on && i < 40) { Geo.place("jsonnested:" + root.slot + ":" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        }
+                    }
+                }
+
+                // Margen con los números y las flechas: encima del texto y quieto al desplazar en
+                // horizontal (como el del editor).
+                Rectangle {
+                    x: -sv.content-x;
+                    y: 0;
+                    width: root.gutter;
+                    height: sv.content-height;
+                    background: Theme.bg;
+                    for l[i] in root.v.lines: Rectangle {
+                        x: 0;
+                        y: (root.v.first + i) * root.lh;
+                        width: root.gutter;
+                        height: root.lh;
+                        Text {
+                            x: 0;
+                            y: 0;
+                            width: root.num-w - 10px;
+                            height: root.lh;
+                            text: l.num;
+                            color: JsonUi.colors[10];
+                            font-family: JsonUi.font;
+                            font-size: root.fs;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if l.fold > 0: Rectangle {
+                            x: root.num-w - 4px;
+                            y: 0;
+                            width: root.fold-w;
+                            height: root.lh;
+                            Text {
+                                text: l.fold == 1 ? "⌄" : "›";
+                                color: JsonUi.colors[11].with-alpha(fta.has-hover || l.fold == 2 ? 1.0 : 0.6);
+                                font-size: root.fs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            fta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { JsonUi.toggle(root.slot, root.v.first + i); }
+                            }
+                            init => { if (Geo.on && i < 40) { Geo.place("jsonfold:" + root.slot + ":" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

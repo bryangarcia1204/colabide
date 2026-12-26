@@ -1,0 +1,98 @@
+# Integración continua: compila y pasa todos los tests en cada push y pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # En CI se compila en paralelo y sin LTO (más rápido); el paquete de la release usa el perfil normal.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  pruebas:
+    name: Rust + Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Librerías del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev libx11-dev libgl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libasound2-dev libopus-dev libvpx-dev libudev-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/colabide-go/go.mod
+          cache-dependency-path: go/colabide-go/go.sum
+
+      - name: Formato de Go
+        working-directory: go/colabide-go
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Core (librería que enlaza Go)
+        run: cargo build --release -p colabide-core --features pruebas
+
+      - name: Tests del core
+        run: cargo test --profile rapido -p colabide-core --features pruebas
+
+      - name: Tests de SSH
+        run: cargo test --profile rapido -p colabide-ssh
+
+      - name: Tests de la UI
+        run: cargo test --profile rapido -p colabide-ui --features pruebas
+
+      - name: Go vet y tests
+        working-directory: go/colabide-go
+        run: |
+          go vet -tags pruebas ./...
+          go test -tags pruebas -count=1 ./...
+
+  paquete:
+    name: Paquete sin ganchos de pruebas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    needs: pruebas
+    steps:
+      - uses: actions/checkout@v4
+      - name: Librerías del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev libx11-dev libgl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libasound2-dev libopus-dev libvpx-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/colabide-go/go.mod
+          cache-dependency-path: go/colabide-go/go.sum
+      - name: Empaquetar (falla si queda algún gancho de pruebas)
+        run: COLABIDE_YARA=0 scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: colabide-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          retention-days: 14

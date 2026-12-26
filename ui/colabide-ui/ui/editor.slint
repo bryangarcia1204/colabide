@@ -1,0 +1,619 @@
+// Editor colaborativo: texto monoespaciado con números de línea y cursores
+// remotos. Los cursores se colocan por (línea, columna) × (alto de línea,
+// ancho de carácter), medidos con textos ocultos de la misma fuente.
+import { Theme } from "theme.slint";
+
+export struct FileRow {
+    path: string,
+    size: string,
+}
+
+// Tramo coloreado (resaltado de sintaxis) en línea/columna de la vista.
+export struct HlRun {
+    line: int,
+    col: int,
+    text: string,
+    color: color,
+}
+
+// Coincidencia de la búsqueda (la actual, más marcada).
+export struct FindMark {
+    line: int,
+    col: int,
+    len: int,
+    current: bool,
+}
+
+// Diagnóstico del servidor de lenguaje (1 error, 2 aviso, 3-4 info).
+// Marca de Git en el margen: líneas [line, line+count) añadidas, cambiadas o "del" (borrado antes).
+export struct GitMark {
+    line: int,
+    count: int,
+    kind: string,
+}
+
+export struct DiagMark {
+    line: int,
+    col: int,
+    len: int,
+    severity: int,
+}
+
+export struct CompletionRow {
+    label: string,
+    detail: string,
+    kind: string,
+}
+
+export struct CursorMark {
+    alias: string,
+    line: int,
+    col: int,
+    color: color,
+}
+
+export component CodeEditor inherits Rectangle {
+    in-out property <string> text;
+    in property <string> lines: "1";
+    // Cuántas líneas hay en `lines` (para medir la altura de línea con precisión).
+    in property <int> line-count: 1;
+    // Editor virtualizado (archivos grandes, ver vista.rs): el TextInput sólo tiene las líneas
+    // [win-line, …) del documento y va colocado en su sitio; con windowed = false es todo.
+    in property <int> win-line: 0;
+    in property <bool> windowed: false;
+    // Selección puesta desde Rust sin llevar el scroll al cursor (al rehacer la ventana).
+    in property <bool> quiet: false;
+    in property <bool> read-only;
+    in property <[CursorMark]> cursors;
+    in property <string> font: "monospace";
+    in property <length> font-size: 13px;
+    in property <[HlRun]> runs;
+    in property <[FindMark]> marks;
+    in property <[DiagMark]> diags;
+    in property <[GitMark]> git-marks;
+    // Zonas de un conflicto de fusión (kind: marker | ours | base | theirs), en líneas del documento.
+    in property <[GitMark]> conflict-zones;
+    // Depurador: líneas con punto de interrupción (0 = primera), línea donde está parado
+    // (-1 = ninguna) y clic en el margen de los números (pone o quita el punto).
+    in property <[int]> breakpoints;
+    in property <int> debug-line: -1;
+    callback gutter-clicked(int);
+    // Blame en línea de la línea del cursor (texto tenue al final de la línea).
+    in property <int> blame-line;
+    in property <int> blame-col;
+    in property <string> blame-text;
+    // Selección propia (con resaltado el TextInput es transparente y no la pinta).
+    in property <[FindMark]> selection;
+    // Selecciones de los cursores extra (siempre las dibujamos nosotros).
+    in property <[FindMark]> extra-selection;
+    callback alt-click(int, int);
+    // Ventanitas del LSP junto al cursor.
+    in property <string> hover-text;
+    in property <[CompletionRow]> completions;
+    in property <int> completion-index;
+    callback completion-clicked(int);
+    // Ratón: línea/columna bajo el puntero (para el hover) y Ctrl+clic.
+    in property <int> hover-line: -1;
+    in property <int> hover-col: 0;
+    callback mouse-at(int, int);
+    callback ctrl-click(int, int);
+    // Menú del clic derecho: comandos que no son del portapapeles.
+    callback menu-command(string);
+    // Entradas de las extensiones de VS Code (editor/context): se piden con «vsc-menu:N».
+    in property <[string]> ext-menu;
+    out property <int> mouse-line: hov.has-hover ? floor((hov.mouse-y - fl.content-y - root.pad) / root.lh) : -1;
+    out property <int> mouse-col: floor((hov.mouse-x - fl.content-x - root.gutter) / root.cw);
+    changed mouse-line => { root.mouse-at(root.mouse-line, root.mouse-col); }
+    changed mouse-col => { root.mouse-at(root.mouse-line, root.mouse-col); }
+    // Con resaltado, el TextInput es transparente y el texto lo dibujan los tramos.
+    in property <bool> highlight: false;
+    out property <int> caret: input.cursor-position-byte-offset;
+    out property <int> anchor: input.anchor-position-byte-offset;
+    out property <bool> focused: input.has-focus;
+    // Para el estado de pruebas: y del cursor según el TextInput y la altura de línea que usan las capas.
+    out property <length> dbg-caret-y: root.caret-y;
+    out property <length> dbg-lh: root.lh;
+    out property <length> dbg-cw: root.cw;
+    out property <length> dbg-input-h: input.preferred-height;
+    // Líneas visibles: el resaltado sólo calcula estas.
+    out property <int> first-line: max(0, floor(-fl.content-y / root.lh));
+    out property <int> view-lines: ceil(fl.height / root.lh) + 1;
+    callback edited(string, int);
+    callback cursor-moved(int);
+    callback viewport-changed(int, int);
+
+    changed first-line => { root.viewport-changed(root.first-line, root.view-lines); }
+    changed view-lines => { root.viewport-changed(root.first-line, root.view-lines); }
+
+    // Cursor propio en líneas y columnas, no en píxeles: al cambiar la fuente o su tamaño (lh, cw)
+    // se recoloca solo, como la selección, los subrayados y las marcas (antes se quedaba a la
+    // altura calculada con el alto de línea viejo hasta mover el cursor).
+    property <float> caret-row;
+    property <float> caret-col;
+    property <length> caret-x: root.caret-col * root.cw;
+    property <length> caret-y: root.caret-row * root.lh;
+
+    public function set-cursor(offset: int) {
+        input.set-selection-offsets(offset, offset);
+    }
+    public function set-selection(a: int, b: int) {
+        input.set-selection-offsets(a, b);
+        input.focus();
+    }
+    public function visible-lines() -> int {
+        return root.view-lines;
+    }
+    // Seleccionar sin quitarle el foco a quien lo tenga (el buscador): el editor sí se desplaza
+    // hasta la selección (cursor-position-changed), pero el foco sigue donde estaba.
+    public function show-selection(a: int, b: int) {
+        input.set-selection-offsets(a, b);
+    }
+    // Llevar la vista a (línea, columnas) sin depender de cursor-position-changed (que no siempre
+    // llega si el editor no tiene el foco o el cursor no cambió): centrada en vertical como VS Code,
+    // y el cursor propio en su sitio para cuando el editor recupere el foco.
+    public function reveal(line: int, col-a: int, col-b: int) {
+        root.caret-col = col-b;
+        root.caret-row = line;
+        let y = line * root.lh + root.pad;
+        if (y + fl.content-y < root.lh || y + root.lh + fl.content-y > fl.height - root.lh) {
+            fl.content-y = min(0px, max(fl.height - fl.content-height, fl.height / 2 - y - root.lh / 2));
+        }
+        let xa = col-a * root.cw;
+        let xb = col-b * root.cw;
+        if (xa + fl.content-x < 8px) {
+            fl.content-x = min(0px, -xa + 8px);
+        } else if (xb + root.gutter + fl.content-x > fl.width - 30px) {
+            fl.content-x = min(0px, max(fl.width - fl.content-width, fl.width - 30px - xb - root.gutter));
+        }
+    }
+    // Primera línea a la vista (al volver a una pestaña).
+    public function scroll-to-line(line: int) {
+        fl.content-y = min(0px, max(fl.height - fl.content-height, -line * root.lh));
+    }
+    public function focus-editor() {
+        input.focus();
+    }
+
+    background: Theme.bg;
+    clip: true;
+
+    property <length> pad: 6px;
+    property <length> gutter: max(40px, gutter-text.preferred-width + 20px);
+    property <length> cw: metric-w.preferred-width / 10;
+    // Altura de línea real. preferred-height se redondea a píxeles enteros: con 4 líneas daba
+    // 17,75 en vez de 17,706, y en un archivo de 9000 líneas los colores, los puntos y los
+    // subrayados acababan 22 líneas desplazados del texto. Con el margen entero (N líneas) el
+    // error del redondeo se reparte entre N y nunca pasa de 1 px en total.
+    // Con la ventana, el margen sólo tiene sus líneas: se mide con un texto fijo de 400 líneas
+    // (el error del redondeo, ≤ 1 px en 400 líneas, no se acumula dentro de la ventana, y no
+    // cambia al moverla).
+    property <length> lh: root.windowed ? metric-l.preferred-height / 400
+        : root.line-count >= 8 ? gutter-text.preferred-height / root.line-count : metric-h.preferred-height / 4;
+
+    metric-w := Text { x: -10000px; opacity: 0; text: "MMMMMMMMMM"; font-family: root.font; font-size: root.font-size; }
+    metric-h := Text { x: -10000px; opacity: 0; text: "M\nM\nM\nM"; font-family: root.font; font-size: root.font-size; }
+    metric-l := Text { x: -10000px; opacity: 0; text: "M\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM\nM"; font-family: root.font; font-size: root.font-size; }
+
+    ContextMenuArea {
+    Menu {
+        MenuItem { title: "Deshacer      Ctrl+Z"; enabled: !root.read-only; activated => { root.menu-command("undo"); } }
+        MenuItem { title: "Rehacer      Ctrl+Y"; enabled: !root.read-only; activated => { root.menu-command("redo"); } }
+        MenuSeparator { }
+        MenuItem { title: "Cortar      Ctrl+X"; enabled: !root.read-only && input.has-selection; activated => { if (root.windowed) { root.menu-command("editor-cut"); } else { input.cut(); } } }
+        MenuItem { title: "Copiar      Ctrl+C"; enabled: input.has-selection; activated => { if (root.windowed) { root.menu-command("editor-copy"); } else { input.copy(); } } }
+        MenuItem { title: "Pegar      Ctrl+V"; enabled: !root.read-only; activated => { input.paste(); } }
+        MenuItem { title: "Seleccionar todo      Ctrl+A"; activated => { if (root.windowed) { root.menu-command("editor-select-all"); } else { input.select-all(); } } }
+        MenuSeparator { }
+        MenuItem { title: "Ir a la definición      F12"; activated => { root.menu-command("menu-definition"); } }
+        MenuItem { title: "Mostrar información      Ctrl+I"; activated => { root.menu-command("menu-hover"); } }
+        MenuItem { title: "Renombrar símbolo      F2"; enabled: !root.read-only; activated => { root.menu-command("menu-rename"); } }
+        MenuItem { title: "Formatear documento      Mayús+Alt+F"; enabled: !root.read-only; activated => { root.menu-command("format"); } }
+        MenuSeparator { }
+        MenuItem { title: "Comentar/descomentar      Ctrl+/"; enabled: !root.read-only; activated => { root.menu-command("toggle-comment"); } }
+        MenuItem { title: "Duplicar línea      Mayús+Alt+↓"; enabled: !root.read-only; activated => { root.menu-command("copy-line-down"); } }
+        MenuItem { title: "Borrar línea      Ctrl+Mayús+K"; enabled: !root.read-only; activated => { root.menu-command("delete-line"); } }
+        if root.ext-menu.length > 0: MenuSeparator { }
+        for ext-title[ext-i] in root.ext-menu: MenuItem { title: ext-title; activated => { root.menu-command("vsc-menu:" + ext-i); } }
+    }
+    hov := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && e.modifiers.control) {
+                root.ctrl-click(root.mouse-line, root.mouse-col);
+            }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && e.modifiers.alt && !e.modifiers.control) {
+                root.alt-click(root.mouse-line, root.mouse-col);
+            }
+        }
+    fl := Flickable {
+        // Arrastrar con el ratón selecciona texto (no desplaza); la rueda sí desplaza.
+        interactive: false;
+        content-width: max(self.width, root.gutter + input.preferred-width + 60px);
+        content-height: max(self.height, (root.windowed ? root.line-count * root.lh : input.preferred-height) + 2 * root.pad + 40px);
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.gutter - 8px;
+            height: fl.content-height;
+            background: Theme.bg;
+            gutter-text := Text {
+                x: 0;
+                y: root.pad + root.win-line * root.lh;
+                width: parent.width;
+                text: root.lines;
+                font-family: root.font;
+                font-size: root.font-size;
+                color: Theme.muted;
+                horizontal-alignment: right;
+            }
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.gutter-clicked(floor((self.mouse-y - root.pad) / root.lh)); }
+            }
+        }
+
+        // Depurador: puntos rojos en el margen y la línea donde está parado.
+        for b in root.breakpoints: Rectangle {
+            x: 3px;
+            y: root.pad + b * root.lh + (root.lh - self.height) / 2;
+            width: min(10px, root.lh - 4px);
+            height: self.width;
+            border-radius: self.width / 2;
+            background: #e51400;
+        }
+        if root.debug-line >= 0: Rectangle {
+            x: 0;
+            y: root.pad + root.debug-line * root.lh;
+            width: fl.content-width;
+            height: root.lh;
+            background: #ffcc0030;
+            Text {
+                x: 2px;
+                height: root.lh;
+                text: "▶";
+                color: #ffcc00;
+                font-size: root.font-size - 3px;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.blame-text != "": Text {
+            x: root.gutter + (root.blame-col + 4) * root.cw;
+            y: root.pad + root.blame-line * root.lh;
+            text: root.blame-text;
+            color: Theme.muted;
+            font-family: root.font;
+            font-size: root.font-size;
+        }
+
+        for g in root.git-marks: Rectangle {
+            x: root.gutter - 7px;
+            y: root.pad + g.line * root.lh - (g.kind == "del" ? 3px : 0);
+            width: g.kind == "del" ? 6px : 3px;
+            height: g.kind == "del" ? 6px : g.count * root.lh;
+            border-radius: g.kind == "del" ? 3px : 0;
+            background: g.kind == "add" ? Theme.added : g.kind == "mod" ? Theme.modified : Theme.removed;
+        }
+
+        // Conflictos: fondo de cada zona por debajo del texto. Las líneas van en coordenadas del
+        // documento, como git-marks: el Flickable mide el documento entero aunque haya ventana.
+        for z in root.conflict-zones: Rectangle {
+            x: root.gutter;
+            y: root.pad + z.line * root.lh;
+            width: fl.content-width - root.gutter;
+            height: z.count * root.lh;
+            background: z.kind == "ours" ? #2ea04326 : z.kind == "theirs" ? #2f81f726 : z.kind == "base" ? #8b949e1a : #8b949e14;
+        }
+
+        for m in root.marks: Rectangle {
+            x: root.gutter + m.col * root.cw;
+            y: root.pad + m.line * root.lh;
+            width: max(2px, m.len * root.cw);
+            height: root.lh;
+            border-radius: 2px;
+            background: m.current ? Theme.find.with-alpha(0.38) : Theme.find.with-alpha(0.16);
+            border-width: m.current ? 1px : 0;
+            border-color: Theme.find;
+        }
+
+        for s in root.selection: Rectangle {
+            x: root.gutter + s.col * root.cw;
+            y: root.pad + s.line * root.lh;
+            width: s.len * root.cw;
+            height: root.lh;
+            background: Theme.accent.with-alpha(0.35);
+        }
+        for s in root.extra-selection: Rectangle {
+            x: root.gutter + s.col * root.cw;
+            y: root.pad + s.line * root.lh;
+            width: s.len * root.cw;
+            height: root.lh;
+            background: Theme.accent.with-alpha(0.35);
+        }
+
+        // Subrayado de errores y avisos.
+        for d in root.diags: Rectangle {
+            x: root.gutter + d.col * root.cw;
+            y: root.pad + d.line * root.lh + root.lh - 2px;
+            width: max(root.cw, d.len * root.cw);
+            height: 2px;
+            background: d.severity == 1 ? Theme.removed : d.severity == 2 ? Theme.find : Theme.modified;
+            opacity: d.severity <= 2 ? 1 : 0.6;
+        }
+
+        for r in root.runs: Text {
+            x: root.gutter + r.col * root.cw;
+            y: root.pad + r.line * root.lh;
+            text: r.text;
+            color: r.color;
+            font-family: root.font;
+            font-size: root.font-size;
+        }
+
+        input := TextInput {
+            x: root.gutter;
+            y: root.pad + root.win-line * root.lh;
+            width: max(fl.width - root.gutter, self.preferred-width + 40px);
+            height: self.preferred-height + 4px;
+            text <=> root.text;
+            single-line: false;
+            wrap: no-wrap;
+            read-only: root.read-only;
+            font-family: root.font;
+            font-size: root.font-size;
+            color: root.highlight ? transparent : Theme.text;
+            selection-background-color: root.highlight ? #4b5b7899 : Theme.selection;
+            selection-foreground-color: root.highlight ? transparent : Theme.text;
+            edited => {
+                root.edited(self.text, self.cursor-position-byte-offset);
+            }
+            // Mantener el cursor a la vista y avisar de su posición.
+            cursor-position-changed(p) => {
+                // p es relativo al TextInput: con la ventana, se suma dónde empieza.
+                root.caret-col = root.cw > 0px ? p.x / root.cw : 0;
+                root.caret-row = (root.lh > 0px ? round(p.y / root.lh) : 0) + root.win-line;
+                if (!root.quiet) {
+                    if (p.x + root.gutter + fl.content-x < root.gutter + 8px) {
+                        fl.content-x = min(0px, -p.x + 8px);
+                    } else if (p.x + root.gutter + fl.content-x > fl.width - 30px) {
+                        fl.content-x = min(0px, max(fl.width - fl.content-width, fl.width - 30px - p.x - root.gutter));
+                    }
+                    if (root.caret-y + root.pad + fl.content-y < 0px) {
+                        fl.content-y = min(0px, -root.caret-y - root.pad);
+                    } else if (root.caret-y + root.pad + root.lh + fl.content-y > fl.height - 8px) {
+                        fl.content-y = min(0px, max(fl.height - fl.content-height, fl.height - 8px - root.caret-y - root.pad - root.lh));
+                    }
+                }
+                root.cursor-moved(self.cursor-position-byte-offset);
+            }
+        }
+
+        // Las líneas marcadoras (<<<<<<< ======= >>>>>>>) se atenúan con un velo del color de fondo.
+        for z in root.conflict-zones: Rectangle {
+            x: root.gutter;
+            y: root.pad + z.line * root.lh;
+            width: z.kind == "marker" ? fl.content-width - root.gutter : 0px;
+            height: z.kind == "marker" ? z.count * root.lh : 0px;
+            background: Theme.bg.with-alpha(0.55);
+        }
+
+        // Clic debajo del texto: el cursor va al final, como en VS Code (la caja
+        // de texto sólo mide lo que el texto; fuera de él Slint elegía una línea al azar).
+        TouchArea {
+            x: root.gutter;
+            // Debajo de la última línea del documento (con la ventana, el TextInput no llega).
+            y: max(input.y + input.height, root.pad + root.line-count * root.lh);
+            width: input.width;
+            height: max(0px, fl.content-height - self.y);
+            mouse-cursor: MouseCursor.text;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    if (root.windowed) {
+                        root.menu-command("editor-doc-end");
+                    } else {
+                        input.focus();
+                        input.set-selection-offsets(2147483647, 2147483647);
+                    }
+                }
+            }
+        }
+
+        // Cursor propio (el del TextInput es transparente con resaltado).
+        if root.highlight && input.has-focus: Rectangle {
+            x: root.gutter + root.caret-x;
+            y: root.pad + root.caret-y;
+            width: 2px;
+            height: root.lh;
+            background: Theme.accent;
+        }
+
+        for c in root.cursors: Rectangle {
+            x: root.gutter + c.col * root.cw;
+            y: root.pad + c.line * root.lh;
+            width: 2px;
+            height: root.lh;
+            background: c.color;
+            if c.alias != "": Rectangle {
+                x: 0;
+                y: c.line == 0 ? root.lh : -14px;
+                height: 14px;
+                width: tag.preferred-width + 8px;
+                background: c.color;
+                border-radius: 3px;
+                tag := Text {
+                    x: 4px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: c.alias;
+                    font-size: 10px;
+                    color: #1e2127;
+                }
+            }
+        }
+    }    }
+    }
+
+    // Barras de desplazamiento (arrastrables, clic en la pista salta ahí).
+    property <length> vmax: max(0px, fl.content-height - fl.height);
+    property <length> hmax: max(0px, fl.content-width - fl.width);
+    property <length> sb: 12px;
+    if root.vmax > 1px: Rectangle {
+        property <length> th: max(28px, self.height * fl.height / fl.content-height);
+        property <length> ty: (self.height - self.th) * (-fl.content-y / root.vmax);
+        x: root.width - root.sb;
+        y: 0;
+        width: root.sb;
+        height: root.height - (root.hmax > 1px ? root.sb : 0px);
+        background: vta.has-hover || vta.pressed ? Theme.hover : transparent;
+        Rectangle {
+            x: 3px;
+            y: (parent.height - parent.th) * (-fl.content-y / root.vmax);
+            width: parent.width - 5px;
+            height: parent.th;
+            border-radius: 3px;
+            background: vta.pressed ? Theme.overlay.with-alpha(0.31) : vta.has-hover ? Theme.overlay.with-alpha(0.22) : Theme.overlay.with-alpha(0.13);
+        }
+        vta := TouchArea {
+            property <length> y0;
+            property <length> c0;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    // Fuera del pulgar: salta para que quede bajo el ratón.
+                    if (self.mouse-y < parent.ty || self.mouse-y > parent.ty + parent.th) {
+                        fl.content-y = -max(0px, min(root.vmax, (self.mouse-y - parent.th / 2) / (parent.height - parent.th) * root.vmax));
+                    }
+                    self.y0 = self.mouse-y;
+                    self.c0 = fl.content-y;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    fl.content-y = -max(0px, min(root.vmax, -self.c0 + (self.mouse-y - self.y0) * root.vmax / max(1px, parent.height - parent.th)));
+                }
+            }
+        }
+    }
+    if root.hmax > 1px: Rectangle {
+        property <length> tw: max(28px, self.width * fl.width / fl.content-width);
+        property <length> tx: (self.width - self.tw) * (-fl.content-x / root.hmax);
+        x: root.gutter;
+        y: root.height - root.sb;
+        width: root.width - root.gutter - (root.vmax > 1px ? root.sb : 0px);
+        height: root.sb;
+        background: hta.has-hover || hta.pressed ? Theme.hover : transparent;
+        Rectangle {
+            x: (parent.width - parent.tw) * (-fl.content-x / root.hmax);
+            y: 3px;
+            width: parent.tw;
+            height: parent.height - 5px;
+            border-radius: 3px;
+            background: hta.pressed ? Theme.overlay.with-alpha(0.31) : hta.has-hover ? Theme.overlay.with-alpha(0.22) : Theme.overlay.with-alpha(0.13);
+        }
+        hta := TouchArea {
+            property <length> x0;
+            property <length> c0;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    if (self.mouse-x < parent.tx || self.mouse-x > parent.tx + parent.tw) {
+                        fl.content-x = -max(0px, min(root.hmax, (self.mouse-x - parent.tw / 2) / (parent.width - parent.tw) * root.hmax));
+                    }
+                    self.x0 = self.mouse-x;
+                    self.c0 = fl.content-x;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    fl.content-x = -max(0px, min(root.hmax, -self.c0 + (self.mouse-x - self.x0) * root.hmax / max(1px, parent.width - parent.tw)));
+                }
+            }
+        }
+    }
+
+    // Posición del cursor (o del ratón, si el hover viene de él) en pantalla.
+    property <length> px: root.hover-line >= 0 ? root.gutter + root.hover-col * root.cw + fl.content-x : root.gutter + root.caret-x + fl.content-x;
+    property <length> py: root.hover-line >= 0 ? root.pad + root.hover-line * root.lh + fl.content-y : root.pad + root.caret-y + fl.content-y;
+
+    if root.hover-text != "": Rectangle {
+        x: max(4px, min(root.px, root.width - self.width - 8px));
+        y: root.py - self.height - 4px > 0 ? root.py - self.height - 4px : root.py + root.lh + 4px;
+        width: min(560px, max(120px, hover-t.preferred-width + 20px));
+        height: min(280px, hover-t.preferred-height + 14px);
+        background: Theme.popup;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.selection;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        hover-t := Text {
+            x: 10px;
+            y: 7px;
+            width: min(540px, self.preferred-width);
+            text: root.hover-text;
+            wrap: word-wrap;
+            font-family: root.font;
+            font-size: root.font-size - 1px;
+            color: Theme.text;
+        }
+    }
+
+    if root.completions.length > 0: Rectangle {
+        property <int> rows: min(10, root.completions.length);
+        property <int> scroll: max(0, root.completion-index - 9);
+        x: max(root.gutter, min(root.px, root.width - self.width - 8px));
+        y: root.py + root.lh + self.height + 4px < root.height ? root.py + root.lh + 2px : max(0px, root.py - self.height - 2px);
+        width: 420px;
+        height: self.rows * 22px + 4px;
+        background: Theme.popup;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.selection;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        for c[i] in root.completions: Rectangle {
+            visible: i >= parent.scroll && i < parent.scroll + 10;
+            x: 2px;
+            y: 2px + (i - parent.scroll) * 22px;
+            width: parent.width - 4px;
+            height: 22px;
+            border-radius: 3px;
+            background: i == root.completion-index ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+            Text {
+                x: 6px;
+                width: 64px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: c.kind;
+                color: c.kind == "clase" || c.kind == "struct" || c.kind == "interfaz" || c.kind == "enum" || c.kind == "tipo" || c.kind == "módulo" ? #4ec9b0
+                    : c.kind == "función" || c.kind == "método" || c.kind == "constructor" ? #e5c07b
+                    : c.kind == "palabra" ? #c678dd : #61afef;
+                font-size: 10px;
+                overflow: elide;
+            }
+            Text {
+                x: 74px;
+                width: parent.width - 80px - det.width;
+                height: parent.height;
+                vertical-alignment: center;
+                text: c.label;
+                color: Theme.text;
+                font-family: root.font;
+                font-size: root.font-size - 1px;
+                overflow: elide;
+            }
+            det := Text {
+                x: parent.width - self.width - 6px;
+                width: min(170px, self.preferred-width);
+                height: parent.height;
+                vertical-alignment: center;
+                text: c.detail;
+                color: Theme.muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+            ta := TouchArea { clicked => { root.completion-clicked(i); } }
+        }
+    }
+}

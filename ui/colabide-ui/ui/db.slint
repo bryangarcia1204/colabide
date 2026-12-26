@@ -1,0 +1,863 @@
+// Gestor de bases de datos (Fase 10, punto 5): PostgreSQL, MySQL/MariaDB, SQLite, Redis y MongoDB.
+// Panel lateral: conexiones (personales) y esquema. Vista principal: Datos (edición
+// interactiva), Resultados (scripts del editor), Consola, Diagrama del esquema y Guía de
+// comandos (fichas de SQLQuest).
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle, Geo } from "widgets.slint";
+import { CheckBox, ComboBox, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { JsonCode, JsonUi } from "jsonview.slint";
+
+export struct DbConnRow { id: string, name: string, detail: string, connected: bool }
+export struct DbTreeRow { label: string, detail: string, depth: int, open: bool, icon: string, table: bool }
+export struct DbCell { text: string, null: bool, changed: bool }
+export struct DbGridRow { cells: [DbCell], state: int } // 0 normal, 1 nueva, 2 borrada
+export struct DbCol { name: string, ty: string, pk: bool, x: length, w: length, sorted: int }
+export struct DbBlock { title: string, status: string, state: int } // 0 bien, 1 error, 2 aviso, 3 pendiente
+export struct DbBox { name: string, x: length, y: length, w: length, h: length, lines: [string], view: bool }
+export struct DbCard { name: string, group: string, syntax: string, desc: string, example: string, caution: string }
+
+export global Db {
+    // ---- conexiones
+    in property <[DbConnRow]> conns;
+    in property <string> msg;
+    in property <bool> msg-bad;
+    in property <string> confirm-del;
+    in property <string> cur;
+    in property <string> cur-label;
+    in property <string> cur-kind;
+    in property <bool> busy;
+    in property <bool> read-only;
+    in property <string> mono: "monospace";
+    callback shown();
+    callback connect(string);
+    callback disconnect();
+    callback edit(string);
+    callback remove(string);
+    callback detect();
+    callback save-form();
+    callback new-script();
+    in property <[string]> scripts;
+    in-out property <int> script-index: -1;
+    callback scripts-refresh();
+    callback script-picked(int);
+    callback script-open();
+    callback refresh-schema();
+    in-out property <bool> form;
+    in-out property <string> f-id;
+    in-out property <string> f-name;
+    in-out property <int> f-kind; // 0 PostgreSQL, 1 MySQL, 2 SQLite, 3 Redis, 4 MongoDB
+    in-out property <string> f-host;
+    in-out property <string> f-port;
+    in-out property <string> f-user;
+    in-out property <string> f-database;
+    in-out property <string> f-file;
+    in-out property <string> f-password;
+    in-out property <bool> f-remember;
+    in-out property <bool> f-ro;
+    in-out property <int> f-ssl; // 0 preferir, 1 exigir, 2 no
+    // MongoDB: base de autenticación, URI completa (sin contraseña al guardar) y TLS.
+    in-out property <string> f-authdb;
+    in-out property <string> f-uri;
+    in-out property <bool> f-tls;
+    // contraseña al conectar
+    in property <bool> ask;
+    in property <string> ask-text;
+    in-out property <string> ask-input;
+    in-out property <bool> ask-remember;
+    callback answer(bool);
+    // árbol del esquema
+    in property <[DbTreeRow]> tree;
+    in-out property <string> tree-filter;
+    callback tree-click(int);
+    callback tree-open(int);
+    callback tree-filter-changed();
+    // ---- vista principal
+    in-out property <bool> open;
+    callback show(string);
+    in-out property <string> tab: "datos";
+    // datos
+    in property <string> table-label;
+    in property <[DbCol]> cols;
+    in property <[DbGridRow]> rows;
+    // Ventana de filas: sólo se crean las visibles (Datos).
+    in property <int> rows-first;
+    in property <int> rows-total;
+    callback rows-window(int);
+    in property <length> grid-w;
+    in property <int> pending;
+    in property <bool> editable;
+    in property <string> grid-msg;
+    in property <bool> grid-bad;
+    in-out property <string> where-text;
+    in property <int> offset;
+    in property <bool> more;
+    in-out property <int> sel-row: -1;
+    in-out property <int> edit-row: -1;
+    in-out property <int> edit-col: -1;
+    in-out property <string> edit-text;
+    callback page(int);
+    callback sort(int);
+    callback apply-where();
+    callback cell-edit(int, int);
+    callback cell-commit();
+    callback cell-null();
+    callback cancel-edit();
+    in-out property <bool> big-edit;
+    callback add-row();
+    callback del-row();
+    callback save();
+    callback discard();
+    callback reload();
+    // resultados
+    in property <[DbBlock]> blocks;
+    in-out property <int> block: -1;
+    callback pick-block(int);
+    in property <[DbCol]> rcols;
+    in property <[DbGridRow]> rrows;
+    in property <int> rrows-first;
+    in property <int> rrows-total;
+    callback rrows-window(int);
+    in property <length> rgrid-w;
+    in property <string> rmsg;
+    // Cargando (la conexión y el esquema en la barra lateral; las filas en Datos).
+    in property <string> loading-side;
+    in property <bool> loading-grid;
+    in property <bool> running;
+    in property <string> confirm-text;
+    callback confirm(int); // 0 ejecutar, 1 saltar, 2 parar
+    in-out property <bool> stop-on-error: true;
+    in-out property <bool> in-tx;
+    callback run-all();
+    callback run-current();
+    callback explain-current();
+    // Ver los datos como JSON (tabla de datos y resultados)
+    in-out property <bool> json-view;
+    in property <string> json-text;
+    callback json-copy(bool); // true = resultados
+    in-out property <bool> rjson-view;
+    in property <string> rjson-text;
+    callback json-toggled();
+    callback stop();
+    // consola
+    in property <[string]> console;
+    in-out property <string> input;
+    callback exec();
+    callback history(int);
+    callback clear-console();
+    // diagrama
+    in property <[DbBox]> boxes;
+    in property <string> edges: "M 0 0";
+    in property <length> canvas-w: 400px;
+    in property <length> canvas-h: 300px;
+    callback moved(int, length, length);
+    callback relayout();
+    callback box-open(int);
+    // guía
+    in property <[string]> groups;
+    in-out property <string> group;
+    in-out property <string> query;
+    in property <[DbCard]> cards;
+    in-out property <int> card: -1;
+    in property <string> guide-dialect;
+    callback guide-filter();
+    callback to-console(string);
+    callback to-script(string);
+}
+
+component Hint inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+// Aviso de carga con barra que avanza (mientras se conecta o se lee el esquema).
+component LoadBanner inherits Rectangle {
+    in property <string> text;
+    property <float> t: mod(animation-tick() / 1ms, 1400) / 1400;
+    height: 44px;
+    background: Theme.elevated;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.accent.with-alpha(0.5);
+    clip: true;
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("db:loading", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("db:loading", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    Text { x: 10px; y: 6px; width: parent.width - 20px; text: root.text; color: Theme.text; font-size: Theme.font-small; overflow: elide; }
+    Rectangle {
+        x: 10px;
+        y: parent.height - 12px;
+        width: parent.width - 20px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+        clip: true;
+        Rectangle { x: (root.t * 1.4 - 0.4) * parent.width; width: parent.width * 0.4; border-radius: 2px; background: Theme.accent; }
+    }
+}
+
+// Esqueleto de tabla: filas grises que laten mientras llegan los datos.
+component Skeleton inherits Rectangle {
+    in property <string> text: "Cargando datos…";
+    property <float> pulse: 0.35 + 0.25 * sin(animation-tick() / 1ms * 0.25deg);
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("db:skeleton", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("db:skeleton", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    Rectangle { x: 0; y: 0; height: 22px; background: Theme.elevated; }
+    for i in 14: Rectangle {
+        x: 0;
+        y: 28px + i * 26px;
+        height: 18px;
+        for j in 5: Rectangle {
+            x: 50px + j * (root.width - 60px) / 5;
+            width: (root.width - 60px) / 5 - 12px - mod(i * 7 + j * 13, 5) * 8px;
+            border-radius: 4px;
+            background: Theme.muted;
+            opacity: root.pulse;
+        }
+        Rectangle { x: 10px; width: 28px; border-radius: 4px; background: Theme.muted; opacity: root.pulse * 0.7; }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: sk-t.preferred-width + 24px;
+        height: 30px;
+        border-radius: 15px;
+        background: Theme.elevated;
+        sk-t := Text { text: root.text; color: Theme.text; font-size: Theme.font-small; vertical-alignment: center; horizontal-alignment: center; }
+    }
+}
+
+component Mono inherits Text {
+    font-family: Db.mono;
+    font-size: 12px;
+    color: Theme.text;
+}
+
+export component DbSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "BASES DE DATOS"; close => { root.close(); } }
+    if Db.loading-side != "": VerticalLayout { padding-left: 8px; padding-right: 8px; padding-bottom: 6px; LoadBanner { text: Db.loading-side; } }
+
+    if Db.ask: Rectangle {
+        background: Theme.elevated;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.accent;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Text { text: Db.ask-text; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; }
+            LineEdit { input-type: InputType.password; text <=> Db.ask-input; placeholder-text: "Contraseña"; property <int> geo-tick: Geo.tick; init => { self.focus(); if (Geo.on) { Geo.place("edit:ask-password", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ask-password", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:ask-password", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:ask-password", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } accepted => { Db.answer(true); } }
+            CheckBox { text: "Recordar en el llavero del sistema"; checked <=> Db.ask-remember; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "Conectar"; tint: Theme.ok; clicked => { Db.answer(true); } }
+                SmallButton { text: "Cancelar"; tint: Theme.error; clicked => { Db.answer(false); } }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            SmallButton { text: "+ Nueva"; clicked => { Db.edit(""); } }
+            SmallButton { text: "Detectar en contenedores"; clicked => { Db.detect(); } }
+        }
+        if Db.form: VerticalLayout {
+            spacing: 4px;
+            ComboBox { model: ["PostgreSQL", "MySQL / MariaDB", "SQLite (archivo)", "Redis", "MongoDB"]; current-index <=> Db.f-kind; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("combo:kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("combo:kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("combo:kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("combo:kind", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            LineEdit { text <=> Db.f-name; placeholder-text: "Nombre (p. ej. Banco local)"; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:f-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:f-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:f-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:f-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            if Db.f-kind == 2: LineEdit { text <=> Db.f-file; placeholder-text: "Ruta del archivo .db / .sqlite"; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:f-file", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:f-file", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:f-file", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:f-file", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            if Db.f-kind != 2: HorizontalLayout {
+                spacing: 4px;
+                LineEdit { text <=> Db.f-host; placeholder-text: "127.0.0.1"; }
+                LineEdit { text <=> Db.f-port; width: 64px; placeholder-text: Db.f-kind == 0 ? "5432" : Db.f-kind == 1 ? "3306" : Db.f-kind == 4 ? "27017" : "6379"; }
+            }
+            if Db.f-kind != 2: HorizontalLayout {
+                spacing: 4px;
+                LineEdit { text <=> Db.f-user; placeholder-text: "usuario"; }
+                LineEdit { text <=> Db.f-database; placeholder-text: Db.f-kind == 3 ? "base (0-15)" : Db.f-kind == 4 ? "base por defecto" : "base de datos"; }
+            }
+            if Db.f-kind == 4: LineEdit { text <=> Db.f-authdb; placeholder-text: "base de autenticación (normalmente admin)"; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:f-authdb", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:f-authdb", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:f-authdb", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:f-authdb", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            if Db.f-kind == 4: LineEdit { text <=> Db.f-uri; placeholder-text: "o URI completa: mongodb://… o mongodb+srv://… (manda sobre servidor y puerto)"; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:f-uri", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:f-uri", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:f-uri", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:f-uri", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            if Db.f-kind != 2: LineEdit { input-type: InputType.password; text <=> Db.f-password; placeholder-text: "Contraseña (vacía = se pide al conectar)"; }
+            if Db.f-kind != 2: CheckBox { text: "Guardar la contraseña en el llavero"; checked <=> Db.f-remember; }
+            if Db.f-kind == 0 || Db.f-kind == 1: ComboBox { model: ["SSL si se puede", "Exigir SSL", "Sin SSL"]; current-index <=> Db.f-ssl; }
+            if Db.f-kind == 4: CheckBox { text: "TLS (conexión cifrada)"; checked <=> Db.f-tls; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("check:tls", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("check:tls", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("check:tls", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("check:tls", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            CheckBox { text: "Sólo lectura (no deja cambiar nada)"; checked <=> Db.f-ro; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("check:ro", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("check:ro", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("check:ro", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("check:ro", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+            if Db.f-ro && Db.f-kind != 2: Hint { text: "Para una garantía total, usa además un usuario de la base que sólo tenga permisos de lectura."; color: Theme.warn; }
+            Hint { text: "Las conexiones son tuyas: no se comparten con la sala. La contraseña nunca se guarda en el catálogo."; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "Guardar"; tint: Theme.ok; clicked => { Db.save-form(); } }
+                SmallButton { text: "Cancelar"; clicked => { Db.form = false; } }
+            }
+        }
+        if Db.msg != "": Hint { text: Db.msg; color: Db.msg-bad ? Theme.error : Theme.muted; }
+    }
+
+    VerticalLayout {
+        padding: 4px;
+        for r in Db.conns: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("conn:" + r.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("conn:" + r.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed absolute-position => { if (Geo.on) { Geo.place("conn:" + r.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed width => { if (Geo.on) { Geo.place("conn:" + r.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            height: (Db.cur == "" || r.id == Db.cur) ? 44px : 0px;
+            visible: self.height > 0;
+            border-radius: 4px;
+            background: r.connected ? Theme.selected : (rta.has-hover ? Theme.hover : transparent);
+            // Los botones están siempre a la vista (no dependen del ratón: así no parpadean).
+            rta := TouchArea { double-clicked => { if (!r.connected) { Db.connect(r.id); } } }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                spacing: 4px;
+                VerticalLayout {
+                    padding-top: 4px;
+                    horizontal-stretch: 1;
+                    Text { text: (r.connected ? "● " : "") + r.name; color: r.connected ? Theme.ok : Theme.text; overflow: elide; }
+                    Text { text: r.detail; color: Theme.muted; font-size: Theme.font-small; overflow: elide; }
+                }
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: end;
+                    if !r.connected: SmallButton { y: 10px; text: "Conectar"; tint: Theme.accent; clicked => { Db.connect(r.id); } }
+                    if r.connected: SmallButton { y: 10px; text: "Desconectar"; tint: Theme.warn; clicked => { Db.disconnect(); } }
+                    if !r.connected: SmallButton { y: 10px; text: "✎"; clicked => { Db.edit(r.id); } }
+                    if !r.connected: SmallButton { y: 10px; text: Db.confirm-del == r.id ? "¿Seguro?" : "×"; tint: Db.confirm-del == r.id ? Theme.error : Theme.muted; clicked => { Db.remove(r.id); } }
+                }
+            }
+        }
+    }
+
+    if Db.cur != "": VerticalLayout {
+        vertical-stretch: 1;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            SmallButton { text: "Consola"; tint: Theme.accent; clicked => { Db.show("consola"); } }
+            SmallButton { text: "Script"; clicked => { Db.new-script(); } }
+            SmallButton { text: "Diagrama"; clicked => { Db.show("diagrama"); } }
+            SmallButton { text: "Guía"; clicked => { Db.show("guia"); } }
+            SmallButton { text: "⟳"; clicked => { Db.refresh-schema(); } }
+        }
+        if Db.read-only: Hint { text: "🔒 Sólo lectura"; color: Theme.warn; }
+        LineEdit {
+            text <=> Db.tree-filter;
+            placeholder-text: Db.cur-kind == "redis" ? "Filtrar claves" : Db.cur-kind == "mongo" ? "Filtrar bases y colecciones" : "Filtrar tablas y columnas";
+            font-size: Theme.font-small;
+            edited => { Db.tree-filter-changed(); }
+        }
+        if Db.busy: Hint { text: "…"; }
+        ListView {
+            vertical-stretch: 1;
+                for t[i] in Db.tree: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("tree:" + t.label, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("tree:" + t.label, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    height: 20px;
+                    background: tta.has-hover ? Theme.hover : transparent;
+                    tta := TouchArea {
+                        clicked => { Db.tree-click(i); }
+                        double-clicked => { Db.tree-open(i); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px + t.depth * 14px;
+                        spacing: 5px;
+                        Text { text: t.table ? (t.open ? "▾" : "▸") : t.icon; color: t.table ? Theme.accent : Theme.muted; width: 12px; vertical-alignment: center; font-size: 11px; }
+                        Text { text: t.label; color: t.table ? Theme.text : Theme.text.with-alpha(0.85); vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: t.detail; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; max-width: 110px; }
+                    }
+                }
+        }
+        Hint { text: Db.cur-kind == "redis" ? "Clic: ver el valor · doble clic: a la consola" : Db.cur-kind == "mongo" ? "Clic: abrir/cerrar · doble clic en una colección: ver los documentos" : "Clic: columnas · doble clic: abrir los datos"; }
+    }
+    if Db.cur == "": Rectangle { vertical-stretch: 1; }
+}
+
+// Tabla de datos: editable (Datos) o de sólo lectura (Resultados).
+component Grid inherits Rectangle {
+    in property <[DbCol]> cols;
+    in property <[DbGridRow]> rows;
+    // Sólo llegan las filas de la ventana visible (`rows` empieza en la fila `first` de `total`):
+    // con miles de filas y decenas de columnas, crear todas las celdas ahogaba la ventana.
+    in property <int> first;
+    in property <int> total;
+    callback window(int);
+    property <int> want: max(0, floor((-sv.content-y / 22px - 30) / 20) * 20);
+    changed want => { root.window(root.want); }
+    in property <length> total-w;
+    in property <bool> editable;
+    callback header(int);
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    sv := ScrollView {
+        content-width: max(self.width, root.total-w + 48px);
+        content-height: (root.total + 1) * 22px + 4px;
+        // cabecera
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: 22px;
+            width: root.total-w + 48px;
+            background: Theme.elevated;
+            z: 2;
+            for c[j] in root.cols: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place((root.editable ? "col:" : "rcol:") + j, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place((root.editable ? "col:" : "rcol:") + j, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                x: 44px + c.x;
+                width: c.w;
+                Text {
+                    x: 6px;
+                    width: parent.width - 8px;
+                    text: (c.pk ? "🔑 " : "") + c.name + (c.sorted == 1 ? " ▲" : c.sorted == 2 ? " ▼" : "");
+                    color: Theme.text;
+                    font-weight: 700;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+                TouchArea { clicked => { root.header(j); } }
+            }
+        }
+        for r[i] in root.rows: Rectangle {
+            x: 0;
+            y: 22px + (root.first + i) * 22px;
+            height: 22px;
+            width: root.total-w + 48px;
+            background: r.state == 1 ? Theme.ok.with-alpha(0.10) : r.state == 2 ? Theme.error.with-alpha(0.12)
+                : (root.editable && Db.sel-row == root.first + i) ? Theme.selected : (mod(root.first + i, 2) == 1 ? Theme.elevated.with-alpha(0.35) : transparent);
+            Text { x: 4px; width: 36px; text: root.first + i + 1 + Db.offset; color: Theme.muted; font-size: 10px; vertical-alignment: center; horizontal-alignment: right; }
+            TouchArea { x: 0; width: 44px; clicked => { if (root.editable) { Db.sel-row = root.first + i; } } }
+            for c[j] in r.cells: Rectangle {
+                x: 44px + root.cols[j].x;
+                width: root.cols[j].w;
+                // Sólo las columnas a la vista llevan contenido (las tablas anchas tienen cientos).
+                if 44px + root.cols[j].x + root.cols[j].w >= -sv.content-x && 44px + root.cols[j].x <= -sv.content-x + sv.width: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place((root.editable ? "cell:" : "rcell:") + (root.first + i) + "/" + j, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place((root.editable ? "cell:" : "rcell:") + (root.first + i) + "/" + j, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                background: c.changed ? Theme.warn.with-alpha(0.18) : transparent;
+                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border.with-alpha(0.5); }
+                if !(root.editable && Db.edit-row == root.first + i && Db.edit-col == j && !Db.big-edit): Text {
+                    x: 6px;
+                    width: parent.width - 8px;
+                    text: c.null ? "NULL" : c.text;
+                    color: c.null ? Theme.muted : Theme.text;
+                    font-italic: c.null;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    opacity: r.state == 2 ? 0.5 : 1;
+                }
+                if root.editable && Db.edit-row == root.first + i && Db.edit-col == j && !Db.big-edit: LineEdit {
+                    width: parent.width;
+                    height: 22px;
+                    font-size: 12px;
+                    text <=> Db.edit-text;
+                    accepted => { Db.cell-commit(); }
+                    init => { self.focus(); self.select-all(); }
+                }
+                TouchArea {
+                    enabled: !(root.editable && Db.edit-row == root.first + i && Db.edit-col == j);
+                    clicked => { if (root.editable) { Db.sel-row = root.first + i; } }
+                    double-clicked => { if (root.editable) { Db.cell-edit(root.first + i, j); } }
+                }
+                }
+            }
+        }
+    }
+}
+
+export component DbView inherits Rectangle {
+    background: Theme.bg;
+    VerticalLayout {
+        // pestañas
+        Rectangle {
+            height: 30px;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 2px;
+                for t in [{ id: "datos", n: "Datos" }, { id: "resultados", n: "Resultados" }, { id: "consola", n: "Consola" }, { id: "diagrama", n: "Diagrama" }, { id: "guia", n: "Guía de comandos" }]: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("tab:" + t.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("tab:" + t.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed absolute-position => { if (Geo.on) { Geo.place("tab:" + t.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed width => { if (Geo.on) { Geo.place("tab:" + t.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    width: tl.preferred-width + 24px;
+                    background: Db.tab == t.id ? Theme.bg : (tba.has-hover ? Theme.hover : transparent);
+                    Rectangle { y: 0; height: 2px; background: Db.tab == t.id ? Theme.accent : transparent; }
+                    tl := Text { text: t.n; color: Db.tab == t.id ? Theme.text : Theme.muted; vertical-alignment: center; horizontal-alignment: center; }
+                    tba := TouchArea { clicked => { Db.tab = t.id; if (t.id == "guia") { Db.guide-filter(); } } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: Db.cur-label != "" ? "● " + Db.cur-label + (Db.read-only ? "  🔒" : "") : "sin conexión"; color: Db.cur-label != "" ? Theme.ok : Theme.muted; vertical-alignment: center; font-size: Theme.font-small; }
+                Rectangle { width: 10px; }
+            }
+        }
+
+        if Db.confirm-text != "": Rectangle {
+            background: Theme.warn.with-alpha(0.15);
+            border-width: 1px;
+            border-color: Theme.warn;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                Text { text: "⚠ " + Db.confirm-text; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                SmallButton { text: "Ejecutar igualmente"; tint: Theme.error; clicked => { Db.confirm(0); } }
+                SmallButton { text: "Saltar"; clicked => { Db.confirm(1); } }
+                SmallButton { text: "Parar"; tint: Theme.warn; clicked => { Db.confirm(2); } }
+            }
+        }
+
+        // ---------------- Datos
+        if Db.tab == "datos": VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                height: 28px;
+                Text { text: Db.table-label != "" ? Db.table-label : "Elige una tabla en el panel (doble clic)"; color: Theme.text; font-weight: 700; vertical-alignment: center; }
+                Text { text: Db.cur-kind == "mongo" ? "FILTRO" : "WHERE"; color: Theme.muted; vertical-alignment: center; font-size: Theme.font-small; }
+                LineEdit { text <=> Db.where-text; placeholder-text: Db.cur-kind == "mongo" ? "filtro, p. ej. {edad: {$gt: 30}}" : "filtro, p. ej. saldo > 100"; accepted => { Db.apply-where(); } property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:where", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:where", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:where", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:where", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+                SmallButton { y: 3px; text: "◀"; clicked => { Db.page(-1); } }
+                Text { text: Db.rows.length > 0 ? (Db.offset + 1) + "–" + (Db.offset + Db.rows.length) : "0"; color: Theme.muted; vertical-alignment: center; font-size: Theme.font-small; }
+                SmallButton { y: 3px; text: "▶"; clicked => { if (Db.more) { Db.page(1); } } }
+                SmallButton { y: 3px; text: "⟳"; clicked => { Db.reload(); } }
+                SmallButton { y: 3px; text: Db.json-view ? "▦ Tabla" : "{ } JSON"; clicked => { Db.json-view = !Db.json-view; Db.json-toggled(); } }
+            }
+            if Db.editable: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "+ Fila"; clicked => { Db.add-row(); } }
+                SmallButton { text: "Borrar fila"; tint: Theme.error; clicked => { Db.del-row(); } }
+                if Db.edit-row >= 0: SmallButton { text: "Poner NULL"; tint: Theme.muted; clicked => { Db.cell-null(); } }
+                if Db.edit-row >= 0 && !Db.big-edit: SmallButton { text: "⤢ Editar en grande"; clicked => { Db.big-edit = true; } }
+                // Valor de la celda como JSON (columnas JSON de MySQL, documentos…), en la vista JSON.
+                if Db.edit-row >= 0: SmallButton { text: "{ } Ver JSON"; clicked => { Db.json-view = true; Db.json-toggled(); JsonUi.open-text(0, Db.edit-text, "Celda: fila " + (Db.edit-row + 1) + ", columna «" + (Db.edit-col >= 0 && Db.edit-col < Db.cols.length ? Db.cols[Db.edit-col].name : "") + "»"); } }
+                if Db.pending > 0: SmallButton { text: "Guardar " + Db.pending + " cambio(s)"; tint: Theme.ok; clicked => { Db.save(); } }
+                if Db.pending > 0: SmallButton { text: "Descartar"; tint: Theme.warn; clicked => { Db.discard(); } }
+                Hint { text: "Doble clic en una celda para editarla · Intro la confirma · vacía = texto vacío (para NULL, «Poner NULL») · nada se guarda hasta «Guardar» (todo en una transacción)."; vertical-alignment: center; }
+            }
+            if Db.grid-msg != "": Hint { text: Db.grid-msg; color: Db.grid-bad ? Theme.error : Theme.muted; }
+            if Db.big-edit && Db.edit-row >= 0: Rectangle {
+                height: 170px;
+                background: Theme.panel;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.accent;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Hint { text: "Fila " + (Db.edit-row + 1) + ", columna «" + (Db.edit-col >= 0 && Db.edit-col < Db.cols.length ? Db.cols[Db.edit-col].name : "") + "» · el texto puede tener varias líneas"; }
+                    TextEdit { vertical-stretch: 1; text <=> Db.edit-text; font-size: 12px; property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:big", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:big", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:big", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:big", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        SmallButton { text: "Aceptar"; tint: Theme.ok; clicked => { Db.cell-commit(); } }
+                        SmallButton { text: "Poner NULL"; tint: Theme.muted; clicked => { Db.cell-null(); } }
+                        SmallButton { text: "Cancelar"; clicked => { Db.cancel-edit(); } }
+                    }
+                }
+            }
+            if Db.json-view: JsonCode { vertical-stretch: 1; slot: 0; source: Db.json-text; geo-name: "edit:db-json"; }
+            if Db.loading-grid: Skeleton { vertical-stretch: 1; text: "Leyendo filas de la tabla…"; }
+            if !Db.json-view && !Db.loading-grid: Grid {
+                vertical-stretch: 1;
+                cols: Db.cols;
+                rows: Db.rows;
+                first: Db.rows-first;
+                total: Db.rows-total;
+                window(f) => { Db.rows-window(f); }
+                total-w: Db.grid-w;
+                editable: Db.editable;
+                header(j) => { Db.sort(j); }
+            }
+        }
+
+        // ---------------- Resultados
+        if Db.tab == "resultados": VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            // Qué script usar: cualquiera .sql/.redis del proyecto, sin tener que abrirlo.
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                init => { Db.scripts-refresh(); }
+                Text { text: "Script:"; color: Theme.muted; vertical-alignment: center; }
+                if Db.scripts.length > 0: ComboBox {
+                    width: 260px;
+                    model: Db.scripts;
+                    current-index <=> Db.script-index;
+                    selected(v) => { Db.script-picked(self.current-index); }
+                }
+                if Db.scripts.length > 0: SmallButton { y: 3px; text: "▶▶ Ejecutar script"; tint: Theme.accent; clicked => { Db.run-all(); } }
+                if Db.scripts.length > 0: SmallButton { y: 3px; text: "Abrir"; clicked => { Db.script-open(); } }
+                if Db.scripts.length == 0: Text { text: "No hay scripts (.sql, .redis, .mongodb) en el proyecto."; color: Theme.muted; vertical-alignment: center; }
+                SmallButton { y: 3px; text: "+ Script"; clicked => { Db.new-script(); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "▶ Sentencia del editor (Ctrl+Intro)"; clicked => { Db.run-current(); } }
+                SmallButton { text: "⚡ Explain (coste)"; clicked => { Db.explain-current(); } }
+                SmallButton { text: Db.rjson-view ? "▦ Tabla" : "{ } JSON"; clicked => { Db.rjson-view = !Db.rjson-view; Db.json-toggled(); } }
+                if Db.running: SmallButton { text: "■ Parar"; tint: Theme.error; clicked => { Db.stop(); } }
+                CheckBox { text: "Parar al primer error"; checked <=> Db.stop-on-error; }
+                if Db.cur-kind != "redis" && Db.cur-kind != "mongo": CheckBox { text: "Todo en una transacción"; checked <=> Db.in-tx; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                ScrollView {
+                    width: 280px;
+                    VerticalLayout {
+                        alignment: start;
+                        for b[i] in Db.blocks: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("block:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("block:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                            height: 40px;
+                            background: Db.block == i ? Theme.selected : (bta.has-hover ? Theme.hover : transparent);
+                            bta := TouchArea { clicked => { Db.pick-block(i); } }
+                            VerticalLayout {
+                                padding-left: 6px;
+                                padding-top: 3px;
+                                Mono { text: b.title; overflow: elide; font-size: 11px; }
+                                Text {
+                                    text: (b.state == 0 ? "✓ " : b.state == 1 ? "✗ " : b.state == 2 ? "⚠ " : "… ") + b.status;
+                                    color: b.state == 0 ? Theme.ok : b.state == 1 ? Theme.error : b.state == 2 ? Theme.warn : Theme.muted;
+                                    font-size: Theme.font-small;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        if Db.blocks.length == 0: Hint { text: "Abre o crea un script (.sql) y pulsa Ctrl+Intro en una sentencia, o Ctrl+Mayús+Intro para todo. Los resultados aparecen aquí."; }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    if Db.rmsg != "": Mono { text: Db.rmsg; wrap: word-wrap; color: Theme.muted; }
+                    if Db.rcols.length > 0 && Db.rjson-view: JsonCode { vertical-stretch: 1; slot: 1; source: Db.rjson-text; geo-name: "edit:db-rjson"; }
+                    if Db.running: Skeleton { vertical-stretch: 1; text: "Ejecutando la consulta… (■ para pararla)"; }
+                    if Db.rcols.length > 0 && !Db.rjson-view && !Db.running: Grid {
+                        vertical-stretch: 1;
+                        cols: Db.rcols;
+                        rows: Db.rrows;
+                        first: Db.rrows-first;
+                        total: Db.rrows-total;
+                        window(f) => { Db.rrows-window(f); }
+                        total-w: Db.rgrid-w;
+                        editable: false;
+                    }
+                    if Db.rcols.length == 0: Rectangle { vertical-stretch: 1; }
+                }
+            }
+        }
+
+        // ---------------- Consola
+        if Db.tab == "consola": VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.panel;
+                border-radius: 4px;
+                csv := ScrollView {
+                    content-height: max(self.height, cl.preferred-height + 12px);
+                    changed content-height => { self.content-y = min(0px, self.height - self.content-height); }
+                    cl := VerticalLayout {
+                        y: 6px;
+                        height: self.preferred-height;
+                        alignment: start;
+                        padding-left: 8px;
+                        for l in Db.console: Mono {
+                            text: l == "" ? " " : l;
+                            color: l.starts-with("ERROR") ? Theme.error : l.starts-with("⚠") ? Theme.warn : Theme.text;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: Db.cur-kind == "redis" ? "redis>" : Db.cur-kind == "mongo" ? "mongo>" : Db.cur-kind == "mysql" ? "mysql>" : Db.cur-kind == "sqlite" ? "sqlite>" : "sql>"; color: Theme.accent; font-family: Db.mono; vertical-alignment: center; }
+                FocusScope {
+                    horizontal-stretch: 1;
+                    min-height: 30px;
+                    // capture: el LineEdit de dentro se quedaría con las flechas.
+                    capture-key-pressed(e) => {
+                        if (e.text == Key.UpArrow) { Db.history(-1); return accept; }
+                        if (e.text == Key.DownArrow) { Db.history(1); return accept; }
+                        reject
+                    }
+                    LineEdit {
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> Db.input;
+                        font-size: 12px;
+                        placeholder-text: Db.cur-kind == "redis" ? "GET clave · HGETALL cliente:1 · ↑ historial" : Db.cur-kind == "mongo" ? "db.coleccion.find({…}) · show collections · {\"ping\": 1} · help · ↑ historial" : "SELECT … ; · \\dt · \\d tabla · \\? ayuda · ↑ historial";
+                        accepted => { Db.exec(); }
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("edit:console", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("edit:console", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed absolute-position => { if (Geo.on) { Geo.place("edit:console", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed width => { if (Geo.on) { Geo.place("edit:console", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    }
+                }
+                SmallButton { y: 4px; text: "Ejecutar"; tint: Theme.accent; clicked => { Db.exec(); } }
+                if Db.running: SmallButton { y: 4px; text: "■"; tint: Theme.error; clicked => { Db.stop(); } }
+                SmallButton { y: 4px; text: "Limpiar"; clicked => { Db.clear-console(); } }
+            }
+        }
+
+        // ---------------- Diagrama
+        if Db.tab == "diagrama": VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "Reordenar"; clicked => { Db.relayout(); } }
+                Hint { text: "Arrastra las tablas para colocarlas · las líneas son claves foráneas (→ la tabla a la que apuntan) · doble clic: abrir los datos"; vertical-alignment: center; }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.panel;
+                border-radius: 4px;
+                ScrollView {
+                    content-width: Db.canvas-w;
+                    content-height: Db.canvas-h;
+                    Path {
+                        x: 0;
+                        y: 0;
+                        width: Db.canvas-w;
+                        height: Db.canvas-h;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: Db.canvas-w / 1px;
+                        viewbox-height: Db.canvas-h / 1px;
+                        commands: Db.edges;
+                        stroke: Theme.accent.with-alpha(0.75);
+                        stroke-width: 1.5px;
+                    }
+                    for b[i] in Db.boxes: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("box:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("box:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        x: b.x;
+                        y: b.y;
+                        width: b.w;
+                        height: b.h;
+                        background: Theme.elevated;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: b.view ? Theme.warn : Theme.accent.with-alpha(0.6);
+                        drop-shadow-blur: 6px;
+                        drop-shadow-color: #00000055;
+                        Rectangle {
+                            y: 0;
+                            height: 22px;
+                            border-radius: 5px;
+                            background: b.view ? Theme.warn.with-alpha(0.25) : Theme.accent.with-alpha(0.25);
+                            Text { x: 8px; text: (b.view ? "👁 " : "") + b.name; color: Theme.text; font-weight: 700; vertical-alignment: center; font-size: 12px; }
+                        }
+                        for l[k] in b.lines: Mono {
+                            x: 8px;
+                            y: 24px + k * 17px;
+                            width: parent.width - 12px;
+                            height: 17px;
+                            text: l;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        dta := TouchArea {
+                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                            moved => {
+                                if (self.pressed) {
+                                    Db.moved(i, max(0px, b.x + self.mouse-x - self.pressed-x), max(0px, b.y + self.mouse-y - self.pressed-y));
+                                }
+                            }
+                            double-clicked => { Db.box-open(i); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------- Guía
+        if Db.tab == "guia": VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "Guía · " + Db.guide-dialect; color: Theme.text; font-weight: 700; vertical-alignment: center; }
+                LineEdit { text <=> Db.query; placeholder-text: "Buscar: join, índice, fecha, upsert, TTL…"; edited => { Db.guide-filter(); } property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:guide", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:guide", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:guide", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("edit:guide", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } }
+                ComboBox { width: 200px; model: Db.groups; current-value <=> Db.group; selected => { Db.guide-filter(); } }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for c[i] in Db.cards: Rectangle {
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("card:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("card:" + i, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        background: Db.card == i ? Theme.elevated : (cta.has-hover ? Theme.hover : transparent);
+                        border-radius: 4px;
+                        cta := TouchArea { clicked => { Db.card = Db.card == i ? -1 : i; } }
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: c.name; color: Theme.accent; font-weight: 700; font-family: Db.mono; min-width: 120px; }
+                                Mono { text: c.syntax; overflow: elide; horizontal-stretch: 1; color: Theme.text.with-alpha(0.9); }
+                                Text { text: c.group; color: Theme.muted; font-size: Theme.font-small; }
+                            }
+                            if Db.card == i: Text { text: c.desc; color: Theme.text; wrap: word-wrap; }
+                            if Db.card == i && c.example != "": Rectangle {
+                                background: Theme.panel;
+                                border-radius: 4px;
+                                VerticalLayout {
+                                    padding: 6px;
+                                    Mono { text: c.example; wrap: word-wrap; color: #ce9178; }
+                                }
+                            }
+                            if Db.card == i && c.caution != "": Text { text: "⚠ " + c.caution; color: Theme.warn; wrap: word-wrap; }
+                            if Db.card == i && c.example != "": HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                SmallButton { text: "A la consola"; clicked => { Db.to-console(c.example); } }
+                                SmallButton { text: "Al script abierto"; clicked => { Db.to-script(c.example); } }
+                            }
+                        }
+                    }
+                }
+            }
+            Hint { text: "Fichas de SQLQuest (© Florat Estudios · Brayan Garcias)."; }
+        }
+    }
+}

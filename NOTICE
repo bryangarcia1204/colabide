@@ -1,0 +1,7 @@
+ColabIDE
+Copyright 2026 los autores de ColabIDE.
+
+El diseño del descubrimiento, del enlazado TLS con pinning por huella y del flujo de
+transferencias toma como referencia LocalSend (https://github.com/localsend/localsend),
+licencia Apache-2.0. Si se enlaza o se copia código de su crate `localsend`, hay que
+conservar su LICENSE y sus avisos.

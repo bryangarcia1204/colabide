@@ -1,0 +1,216 @@
+import { Geo } from "geo.slint";
+// Conexiones SSH/SFTP (Fase 10, punto 4), al estilo MobaXterm: lista de conexiones, explorador
+// SFTP del servidor y la terminal de abajo conectada a él (sigue la carpeta en la que estás).
+// Personales: cada uno con las suyas, en su equipo; nunca se comparten con la sala.
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle } from "widgets.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct SshRow { id: string, name: string, detail: string, connected: bool }
+export struct SshEntry { name: string, dir: bool, size: string, date: string }
+
+export global Ssh {
+    in property <[SshRow]> rows;
+    in property <string> msg;
+    in property <bool> msg-bad;
+    in property <string> confirm; // id pendiente de confirmar al borrar
+    callback shown();
+    callback connect(string);
+    callback disconnect();
+    callback edit(string);
+    callback remove(string);
+    callback import-config();
+    // Formulario
+    in-out property <bool> form;
+    in-out property <string> f-id;
+    in-out property <string> f-name;
+    in-out property <string> f-host;
+    in-out property <string> f-port: "22";
+    in-out property <string> f-user;
+    in-out property <int> f-auth; // 0 agente, 1 archivo de clave, 2 contraseña
+    in-out property <string> f-key;
+    in-out property <string> f-jump;
+    in-out property <string> f-dir;
+    callback save-form();
+    // Conectado
+    in property <string> cur;      // id conectado ("" = ninguno)
+    in property <string> cur-label;
+    in property <bool> busy;
+    in-out property <string> path;
+    in property <[SshEntry]> entries;
+    in-out property <bool> follow: true;
+    callback open(SshEntry);
+    callback up();
+    callback go(string);
+    callback refresh();
+    callback terminal();
+    callback cd-here();
+    callback download(SshEntry);
+    in-out property <string> upload-path;
+    callback upload(string);
+    // Preguntas (clave del servidor nueva, contraseña, frase de paso)
+    in property <string> ask;       // "" | hostkey | password | passphrase | interactive
+    in property <string> ask-text;
+    in-out property <string> ask-input;
+    in-out property <bool> ask-remember;
+    callback answer(bool, bool); // aceptar, guardar (clave del servidor: en known_hosts)
+}
+
+component Hint inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+export component SshSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "CONEXIONES SSH"; close => { root.close(); } }
+
+    // Pregunta en curso: va primero, se ve siempre.
+    if Ssh.ask != "": Rectangle {
+        background: Theme.elevated;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Ssh.ask == "hostkey" ? Theme.warn : Theme.accent;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Text { text: Ssh.ask-text; color: Theme.text; font-size: Theme.font-small; wrap: word-wrap; }
+            if Ssh.ask != "hostkey": LineEdit {
+                input-type: Ssh.ask == "interactive" ? InputType.text : InputType.password;
+                text <=> Ssh.ask-input;
+                placeholder-text: Ssh.ask == "passphrase" ? "Frase de paso de la clave" : "Contraseña";
+                accepted => { Ssh.answer(true, Ssh.ask-remember); }
+                // Se escribe directamente, sin hacer clic antes.
+                init => { self.focus(); }
+            }
+            if Ssh.ask == "password" || Ssh.ask == "passphrase": CheckBox { text: "Recordar en el llavero del sistema"; checked <=> Ssh.ask-remember; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                if Ssh.ask == "hostkey": SmallButton { text: "Confiar y guardar"; tint: Theme.ok; clicked => { Ssh.answer(true, true); } }
+                if Ssh.ask == "hostkey": SmallButton { text: "Sólo esta vez"; clicked => { Ssh.answer(true, false); } }
+                if Ssh.ask != "hostkey": SmallButton { text: "Aceptar"; tint: Theme.ok; clicked => { Ssh.answer(true, Ssh.ask-remember); } }
+                SmallButton { text: "Cancelar"; tint: Theme.error; clicked => { Ssh.answer(false, false); } }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            SmallButton { text: "+ Nueva"; clicked => { Ssh.edit(""); } }
+            SmallButton { text: "Importar ~/.ssh/config"; clicked => { Ssh.import-config(); } }
+        }
+        if Ssh.form: VerticalLayout {
+            spacing: 4px;
+            LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:ssh-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ssh-name", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Ssh.f-name; placeholder-text: "Nombre (p. ej. Servidor de pruebas)"; }
+            HorizontalLayout {
+                spacing: 4px;
+                LineEdit { text <=> Ssh.f-user; placeholder-text: "usuario"; width: 90px; }
+                Text { text: "@"; color: Theme.muted; vertical-alignment: center; }
+                LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:ssh-host", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ssh-host", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Ssh.f-host; placeholder-text: "servidor o IP"; }
+                LineEdit { text <=> Ssh.f-port; width: 52px; }
+            }
+            ComboBox { model: ["Agente SSH", "Archivo de clave", "Contraseña"]; current-index <=> Ssh.f-auth; }
+            if Ssh.f-auth == 1: LineEdit { text <=> Ssh.f-key; placeholder-text: "~/.ssh/id_ed25519"; }
+            LineEdit { text <=> Ssh.f-jump; placeholder-text: "Saltar por (bastión, opcional): usuario@host:puerto"; }
+            LineEdit { text <=> Ssh.f-dir; placeholder-text: "Carpeta inicial (opcional)"; }
+            Hint { text: "No se guarda ninguna contraseña aquí: se pide al conectar y, si quieres, va al llavero del sistema."; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "Guardar"; tint: Theme.ok; clicked => { Ssh.save-form(); } }
+                SmallButton { text: "Cancelar"; clicked => { Ssh.form = false; } }
+            }
+        }
+        if Ssh.msg != "": Hint { text: Ssh.msg; color: Ssh.msg-bad ? Theme.error : Theme.muted; }
+    }
+
+    // Lista de conexiones (con el explorador abierto, sólo la conectada arriba).
+    VerticalLayout {
+        padding: 4px;
+        for r[gi] in Ssh.rows: Rectangle { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("ssh:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("ssh:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("ssh:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("ssh:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            height: (Ssh.cur == "" || r.id == Ssh.cur) ? 40px : 0px;
+            visible: self.height > 0;
+            border-radius: 4px;
+            background: r.connected ? Theme.selected : (rta.has-hover ? Theme.hover : transparent);
+            rta := TouchArea { double-clicked => { if (!r.connected) { Ssh.connect(r.id); } } }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                spacing: 4px;
+                VerticalLayout {
+                    padding-top: 3px;
+                    horizontal-stretch: 1;
+                    Text { text: (r.connected ? "● " : "") + r.name; color: r.connected ? Theme.ok : Theme.text; overflow: elide; }
+                    Text { text: r.detail; color: Theme.muted; font-size: Theme.font-small; overflow: elide; }
+                }
+                // Siempre a la vista: si dependen del ratón, al ir hacia ellos la fila pierde el «hover»,
+                // desaparecen y parpadean (lo mismo que se arregló en Bases de datos).
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: end;
+                    if !r.connected: SmallButton { y: 8px; text: "Conectar"; tint: Theme.accent; clicked => { Ssh.connect(r.id); } }
+                    if r.connected: SmallButton { y: 8px; text: "Desconectar"; tint: Theme.warn; clicked => { Ssh.disconnect(); } }
+                    if !r.connected: SmallButton { y: 8px; text: "Editar"; clicked => { Ssh.edit(r.id); } }
+                    if !r.connected: SmallButton { y: 8px; text: Ssh.confirm == r.id ? "¿Seguro?" : "×"; tint: Ssh.confirm == r.id ? Theme.error : Theme.muted; clicked => { Ssh.remove(r.id); } }
+                }
+            }
+        }
+    }
+
+    // Explorador SFTP de la conexión abierta.
+    if Ssh.cur != "": VerticalLayout {
+        vertical-stretch: 1;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            height: 28px;
+            SmallButton { y: 3px; text: "↑"; clicked => { Ssh.up(); } }
+            LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:ssh-path", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ssh-path", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Ssh.path; font-size: Theme.font-small; accepted => { Ssh.go(Ssh.path); } }
+            SmallButton { y: 3px; text: "⟳"; clicked => { Ssh.refresh(); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            SmallButton { text: "Terminal"; tint: Theme.accent; clicked => { Ssh.terminal(); } }
+            SmallButton { text: "cd aquí"; clicked => { Ssh.cd-here(); } }
+            CheckBox { text: "Seguir a la terminal"; checked <=> Ssh.follow; }
+        }
+        if Ssh.busy: Hint { text: "…"; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for e in Ssh.entries: Rectangle { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("sftp:" + e.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("sftp:" + e.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("sftp:" + e.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("sftp:" + e.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                    height: 22px;
+                    background: eta.has-hover ? Theme.hover : transparent;
+                    eta := TouchArea { double-clicked => { Ssh.open(e); } }
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        spacing: 6px;
+                        Text { text: e.dir ? "▸" : " "; color: Theme.accent; width: 10px; vertical-alignment: center; }
+                        Text { text: e.name; color: e.dir ? Theme.text : Theme.text.with-alpha(0.85); vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: e.size; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+                        if !e.dir: SmallButton { y: 1px; text: "Bajar"; clicked => { Ssh.download(e); } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            height: 28px;
+            LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:ssh-upload", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ssh-upload", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Ssh.upload-path; placeholder-text: "Subir aquí: ruta de un archivo de tu equipo"; font-size: Theme.font-small; }
+            SmallButton { y: 3px; text: "Subir"; clicked => { Ssh.upload(Ssh.upload-path); } }
+        }
+    }
+    if Ssh.cur == "": Rectangle { vertical-stretch: 1; }
+}

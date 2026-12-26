@@ -1,0 +1,291 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SmallButton, Geo, Icons, Icon } from "widgets.slint";
+
+// Ajustes en un overlay al estilo VS Code (Ctrl+,): búsqueda arriba, categorías a la izquierda
+// y a la derecha cada ajuste con su título, descripción y el control según su tipo.
+// La lógica (qué ajustes hay, filtrar, guardar) está en src/settings.rs.
+
+// Una fila de la lista de ajustes.
+export struct SetRow {
+    key: string,
+    // Categoría (id) y su nombre visible (p. ej. «Python › Análisis»).
+    cat: string,
+    cat-label: string,
+    title: string,
+    desc: string,
+    // header (título de grupo) | bool | number | text | enum | json | action | info | key
+    kind: string,
+    on: bool,
+    text: string,
+    options: [string],
+    index: int,
+    // Número sin decimales ni signo: el campo sólo admite cifras.
+    int-only: bool,
+    // Texto del botón (action), comando (key) o «Editar en settings.json» (json).
+    label: string,
+    // Distinto del valor por defecto (raya azul y botón para restablecerlo).
+    modified: bool,
+    deprecated: string,
+    // Editando el JSON de un objeto/lista.
+    editing: bool,
+}
+
+export struct SetCat { id: string, label: string, count: int }
+
+export global Ajustes {
+    in-out property <bool> open;
+    in-out property <string> query;
+    // Categoría elegida ("" = todas).
+    in-out property <string> cat;
+    in property <[SetCat]> cats;
+    in property <[SetRow]> rows;
+    // Ajustes visibles (sin contar los títulos de grupo).
+    in property <int> shown;
+    in property <string> msg;
+    callback search(string);
+    callback pick-cat(string);
+    callback set-bool(string, bool);
+    callback set-text(string, string);
+    callback set-index(string, int);
+    // (acción, clave): run | reset | json-edit | json-cancel
+    callback action(string, string);
+    callback close();
+    callback refresh();
+}
+
+component SetItem inherits Rectangle {
+    in property <SetRow> r;
+    in property <string> key-capture;
+    callback key-start(string);
+    background: r.kind == "header" ? transparent : hover-ta.has-hover ? Theme.hover : transparent;
+    border-radius: 4px;
+    property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("set:" + root.r.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("set:" + root.r.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("set:" + root.r.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    // Alto según el contenido (la descripción puede ocupar varias líneas).
+    height: lay.preferred-height;
+    hover-ta := TouchArea { }
+    lay := HorizontalLayout {
+        // Raya azul a la izquierda si el valor no es el de por defecto (como en VS Code).
+        Rectangle { width: 3px; background: root.r.modified ? Theme.accent : transparent; }
+        if root.r.kind == "header": VerticalLayout {
+            padding-top: 12px;
+            padding-left: 8px;
+            padding-bottom: 4px;
+            horizontal-stretch: 1;
+            Text { text: root.r.title; color: Theme.text; font-size: 15px; font-weight: 700; overflow: elide; }
+        }
+        if root.r.kind != "header": VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 4px;
+                // Sitio reservado para «Restablecer»: al aparecer no hace saltar la fila.
+                min-height: 22px;
+                if root.r.cat-label != "": Text { text: root.r.cat-label + ":"; color: Theme.muted; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                Text { text: root.r.title; color: Theme.text; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                if root.r.modified && root.r.kind != "key": SmallButton { text: "Restablecer"; clicked => { Ajustes.action("reset", root.r.key); } }
+            }
+            if root.r.deprecated != "": Text { text: "Obsoleto: " + root.r.deprecated; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+            if root.r.desc != "": Text { text: root.r.desc; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+            // La descripción va arriba (con saltos de línea): en la casilla no cabría.
+            // Cada control vuelve al valor efectivo cuando éste cambia desde fuera (Restablecer,
+            // Ctrl++/-…): al tocarlo, Slint suelta el enlace con r y ya no se actualizaría solo.
+            if root.r.kind == "bool": CheckBox {
+                property <bool> effective: root.r.on;
+                changed effective => { self.checked = self.effective; }
+                text: "Activado";
+                checked: root.r.on;
+                toggled => { Ajustes.set-bool(root.r.key, self.checked); }
+            }
+            if root.r.kind == "number" || root.r.kind == "text": HorizontalLayout {
+                alignment: start;
+                LineEdit {
+                    // Escrito y sin guardar. Sólo entonces cuenta lo del campo: salir de él sin haber
+                    // escrito no guarda nada (antes volvía a aplicar un valor viejo tras Restablecer).
+                    property <bool> dirty;
+                    property <string> effective: root.r.text;
+                    changed effective => { if (!self.dirty) { self.text = self.effective; } }
+                    width: root.r.kind == "number" ? 160px : 380px;
+                    text: root.r.text;
+                    input-type: root.r.int-only ? InputType.number : InputType.text;
+                    edited(t) => { self.dirty = true; }
+                    // Se guarda con Enter o al salir del campo, nunca mientras se escribe; después el
+                    // campo enseña el valor efectivo (si no valía, el de antes; el aviso sale arriba).
+                    accepted(t) => {
+                        self.dirty = false;
+                        Ajustes.set-text(root.r.key, t);
+                        self.text = root.r.text;
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus && self.dirty) {
+                            self.dirty = false;
+                            Ajustes.set-text(root.r.key, self.text);
+                            self.text = root.r.text;
+                        }
+                    }
+                }
+            }
+            if root.r.kind == "enum": HorizontalLayout {
+                alignment: start;
+                ComboBox {
+                    property <int> effective: root.r.index;
+                    changed effective => { self.current-index = self.effective; }
+                    width: 280px;
+                    model: root.r.options;
+                    current-index: root.r.index;
+                    selected(v) => { Ajustes.set-index(root.r.key, self.current-index); }
+                }
+            }
+            if root.r.kind == "json" && !root.r.editing: HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.r.text; color: Theme.text; font-family: Theme.mono; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                SmallButton { text: root.r.label; clicked => { Ajustes.action("json-edit", root.r.key); } }
+            }
+            if root.r.kind == "json" && root.r.editing: VerticalLayout {
+                spacing: 4px;
+                json-te := TextEdit { height: 140px; text: root.r.text; font-size: 11px; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    SmallButton { text: "Guardar"; clicked => { Ajustes.set-text(root.r.key, json-te.text); } }
+                    SmallButton { text: "Cancelar"; clicked => { Ajustes.action("json-cancel", root.r.key); } }
+                }
+            }
+            if root.r.kind == "action": HorizontalLayout {
+                alignment: start;
+                Button { text: root.r.label; clicked => { Ajustes.action("run", root.r.key); } }
+            }
+            if root.r.kind == "info": LineEdit { text: root.r.text; read-only: true; font-size: 11px; }
+            if root.r.kind == "key": HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 200px;
+                    height: 24px;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: root.key-capture == root.r.label ? Theme.accent : Theme.border;
+                    background: root.key-capture == root.r.label ? Theme.accent.with-alpha(0.25) : key-ta.has-hover ? Theme.hover : Theme.bg;
+                    Text {
+                        text: root.key-capture == root.r.label ? "Pulsa la combinación…" : root.r.text == "" ? "—" : root.r.text;
+                        color: root.r.modified ? Theme.accent : Theme.text;
+                        font-family: Theme.mono;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    key-ta := TouchArea { clicked => { root.key-start(root.r.label); } }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsOverlay inherits Rectangle {
+    // Atajos: la captura de la combinación la hace la ventana (como en el panel de Ajustes).
+    in property <string> key-capture;
+    in property <string> key-msg;
+    callback closed();
+    callback key-start(string);
+    // Al terminar de capturar un atajo, la lista se repinta con el nuevo.
+    // (y el foco vuelve a la búsqueda: Escape vuelve a cerrar el overlay).
+    changed key-capture => {
+        if (self.key-capture == "") {
+            Ajustes.refresh();
+            search.focus();
+        }
+    }
+    background: #00000066;
+    TouchArea { clicked => { Ajustes.close(); root.closed(); } }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: max(16px, (parent.height - self.height) / 2);
+        width: min(980px, parent.width - 48px);
+        height: min(700px, parent.height - 48px);
+        background: Theme.panel;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: Theme.shadow;
+        // Los clics dentro del panel no lo cierran.
+        TouchArea { }
+        FocusScope {
+            capture-key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    Ajustes.close();
+                    root.closed();
+                    return accept;
+                }
+                return reject;
+            }
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Ajustes"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                    search := LineEdit {
+                        property <int> geo-tick: Geo.tick; init => { self.focus(); if (Geo.on) { Geo.place("edit:ajustes-buscar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:ajustes-buscar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("edit:ajustes-buscar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        placeholder-text: "Buscar ajustes (título, clave o descripción)";
+                        text <=> Ajustes.query;
+                        edited(t) => { Ajustes.search(t); }
+                    }
+                    Text { text: Ajustes.shown == 1 ? "1 ajuste" : Ajustes.shown + " ajustes"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    Rectangle {
+                        property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("btn:ajustes-cerrar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("btn:ajustes-cerrar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("btn:ajustes-cerrar", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        // La misma ✕ que el resto de cierres (paneles y detalles de extensión).
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 4px;
+                        background: close-ta.has-hover ? Theme.elevated : transparent;
+                        Icon { x: 6px; y: 6px; width: 14px; height: 14px; icon: Icons.close; tint: Theme.text; }
+                        close-ta := TouchArea { clicked => { Ajustes.close(); root.closed(); } }
+                    }
+                }
+                if Ajustes.msg != "": Text { text: Ajustes.msg; color: Theme.warn; font-size: 11px; wrap: word-wrap; }
+                if root.key-msg != "": Text { text: root.key-msg; color: Theme.warn; font-size: 11px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    vertical-stretch: 1;
+                    ListView {
+                        width: 210px;
+                        for c in Ajustes.cats: cat-item := Rectangle {
+                            property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("setcat:" + c.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("setcat:" + c.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("setcat:" + c.id, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                            height: 26px;
+                            border-radius: 4px;
+                            background: Ajustes.cat == c.id ? Theme.selected : cat-ta.has-hover ? Theme.hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                Text { text: c.label; color: c.count > 0 ? Theme.text : Theme.muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                if Ajustes.query != "": Text { text: c.count; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                            }
+                            cat-ta := TouchArea { clicked => { Ajustes.pick-cat(c.id); } }
+                        }
+                    }
+                    Rectangle { width: 1px; background: Theme.border; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        if Ajustes.shown == 0: Text {
+                            text: Ajustes.query != "" ? "Ningún ajuste coincide con «" + Ajustes.query + "»." : "No hay ajustes en esta categoría.";
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                        }
+                        ListView {
+                            vertical-stretch: 1;
+                            for row in Ajustes.rows: set-item := SetItem {
+                                r: row;
+                                key-capture: root.key-capture;
+                                key-start(k) => { root.key-start(k); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

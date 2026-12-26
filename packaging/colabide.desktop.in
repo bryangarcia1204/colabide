@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ColabIDE
+GenericName=Editor colaborativo
+Comment=Editor de código colaborativo y descentralizado
+Exec=@BIN@/colabide-ui %U
+MimeType=x-scheme-handler/colabide;
+Icon=colabide
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=editor;ide;código;colaborativo;
+StartupWMClass=colabide-ui

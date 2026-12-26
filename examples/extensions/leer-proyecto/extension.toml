@@ -1,0 +1,10 @@
+id = "leer-proyecto"
+name = "Leer el proyecto"
+version = "0.1.0"
+description = "Ejemplo: lista los archivos del proyecto y dice cuánto ocupa LEEME.md"
+permissions = ["project"]
+wasm = "extension.wasm"
+
+[[commands]]
+id = "leeme"
+title = "¿Cuánto ocupa LEEME.md?"

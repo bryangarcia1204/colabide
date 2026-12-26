@@ -1,0 +1,256 @@
+import { Geo } from "geo.slint";
+// Contenedores (al estilo Podman Desktop): panel lateral con contenedores, imágenes, volúmenes y
+// pods de Kubernetes; en el centro, el elegido con su consumo, registros y detalle.
+// Las órdenes las ejecuta colabide-go (ctr.*, k8s.*); la UI sólo pregunta con el panel abierto.
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle } from "widgets.slint";
+import { ComboBox, TextEdit, ScrollView } from "std-widgets.slint";
+
+export struct CtrRow {
+    kind: string, // ctr | img | vol | pod
+    id: string,
+    name: string,
+    image: string,
+    state: string,
+    detail: string,
+    ns: string,
+    active: bool,
+    project: string, // compose | carpeta | compartido | "" (los invitados sólo ven los del proyecto)
+    ginfo: string, // de dónde sale la familia (ns): "compose · ~/carpeta", "pod", "mismo prefijo de nombre"
+}
+
+export global Ctr {
+    in-out property <bool> open;
+    in-out property <string> tab: "ctr"; // ctr | img | vol | k8s
+    in property <string> engine;
+    in property <[CtrRow]> rows;
+    in property <string> msg;
+    in property <[string]> contexts: [];
+    in-out property <int> context-index;
+    // Elegido (centro)
+    in property <CtrRow> sel;
+    in property <string> stats;
+    in property <string> logs;
+    in property <string> detail;
+    in-out property <string> view: "logs"; // logs | detail
+    in-out property <bool> reveal;
+    in property <bool> guest;
+    in property <string> confirm;
+    in property <bool> busy;
+    callback shown();
+    callback tab-changed(string);
+    callback pick(CtrRow);
+    callback act(CtrRow, string);
+    callback terminal(CtrRow);
+    callback context-picked(int);
+    callback reveal-changed(bool);
+    callback share(CtrRow, bool);
+    callback copy(string);
+    pure public function state-color(s: string) -> color {
+        return s == "running" || s == "Running" || s == "Succeeded" ? Theme.ok : s == "paused" || s == "Pending" ? Theme.warn
+            : s == "exited" || s == "Failed" || s == "dead" ? Theme.error : Theme.muted;
+    }
+    pure public function state-text(s: string) -> string {
+        return s == "running" ? "en marcha" : s == "exited" ? "parado" : s == "created" ? "creado" : s == "paused" ? "en pausa"
+            : s == "restarting" ? "reiniciando" : s == "dead" ? "muerto" : s;
+    }
+}
+
+// Registros: se quedan pegados al final mientras no subas; "Ir al final" vuelve a seguirlos.
+component LogView inherits Rectangle {
+    in property <string> text;
+    property <bool> follow: true;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 4px;
+    background: Theme.panel;
+    clip: true;
+    fl := Flickable {
+        content-height: max(self.height, t.preferred-height + 16px);
+        changed content-height => {
+            if (root.follow) {
+                self.content-y = self.height - self.content-height;
+            }
+        }
+        flicked => { root.follow = self.content-y <= self.height - self.content-height + 8px; }
+        t := Text {
+            x: 8px;
+            y: 8px;
+            width: fl.width - 16px;
+            text: root.text;
+            color: Theme.text;
+            font-family: Theme.mono;
+            font-size: Theme.font-ui;
+            wrap: word-wrap;
+        }
+    }
+    if !root.follow: SmallButton {
+        x: parent.width - self.width - 10px;
+        y: parent.height - self.height - 10px;
+        text: "Ir al final ↓";
+        clicked => {
+            root.follow = true;
+            fl.content-y = fl.height - fl.content-height;
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    width: t.preferred-width + 10px;
+    t := Text { text: root.text; color: root.on ? Theme.text : Theme.muted; font-size: Theme.font-small; }
+    if root.on: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.accent; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// ---------------- panel lateral ----------------
+export component CtrSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "CONTENEDORES"; close => { root.close(); } }
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        if Ctr.engine != "": Text { text: Ctr.engine; color: Theme.muted; font-size: Theme.font-small; }
+        HorizontalLayout {
+            height: 24px;
+            alignment: start;
+            Tab { text: "Contenedores"; on: Ctr.tab == "ctr"; clicked => { Ctr.tab = "ctr"; Ctr.tab-changed("ctr"); } }
+            Tab { text: "Imágenes"; on: Ctr.tab == "img"; clicked => { Ctr.tab = "img"; Ctr.tab-changed("img"); } }
+            Tab { text: "Volúmenes"; on: Ctr.tab == "vol"; clicked => { Ctr.tab = "vol"; Ctr.tab-changed("vol"); } }
+            Tab { text: "K8s"; on: Ctr.tab == "k8s"; clicked => { Ctr.tab = "k8s"; Ctr.tab-changed("k8s"); } }
+        }
+        if Ctr.tab == "k8s" && Ctr.contexts.length > 0: ComboBox {
+            model: Ctr.contexts;
+            current-index <=> Ctr.context-index;
+            selected(v) => { Ctr.context-picked(self.current-index); }
+        }
+        if Ctr.msg != "": Text { text: Ctr.msg; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 4px;
+            alignment: start;
+            for r[gi] in Ctr.rows: Rectangle { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("ctr:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("ctr:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("ctr:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("ctr:" + gi, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                height: r.kind == "grp" ? 26px : 38px;
+                border-radius: 4px;
+                background: r.active ? Theme.selected : (rt.has-hover ? Theme.hover : transparent);
+                rt := TouchArea { clicked => { Ctr.pick(r); } }
+                // Cabecera de familia (compose, pod o prefijo común): pulsar la pliega o despliega.
+                if r.kind == "grp": HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    Text { text: r.state == "cerrado" ? "▸" : "▾"; color: Theme.muted; vertical-alignment: center; width: 10px; }
+                    Text { text: r.name; color: Theme.text; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    Text { text: r.detail; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                }
+                if r.kind != "grp": HorizontalLayout {
+                    padding-left: r.kind == "ctr" ? 14px : 8px;
+                    padding-right: 4px;
+                    spacing: 6px;
+                    Rectangle {
+                        width: 8px;
+                        Rectangle { y: (parent.height - 8px) / 2; height: 8px; border-radius: 4px; background: Ctr.state-color(r.state); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: r.name; color: Theme.text; overflow: elide; }
+                        Text { text: r.detail; color: Theme.muted; font-size: Theme.font-small; overflow: elide; }
+                    }
+                    // Arrancar / parar a un clic (sólo contenedores). Siempre a la vista: con el
+                    // «hover» de la fila, al ir hacia el botón este desaparecía y parpadeaba.
+                    if r.kind == "ctr": SmallButton {
+                        y: 8px;
+                        text: r.state == "running" ? "■" : "▶";
+                        tint: r.state == "running" ? Theme.warn : Theme.ok;
+                        clicked => { Ctr.act(r, r.state == "running" ? "stop" : "start"); }
+                    }
+                }
+            }
+            if Ctr.rows.length == 0 && Ctr.msg == "": Text {
+                text: Ctr.tab == "k8s" ? "Sin pods (o sin contexto de kubectl)." : "Nada por aquí.";
+                color: Theme.muted;
+                font-size: Theme.font-small;
+            }
+        }
+    }
+}
+
+// ---------------- elegido (centro) ----------------
+export component CtrView inherits Rectangle {
+    background: Theme.bg;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            height: 26px;
+            Text { text: Ctr.sel.name; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            if Ctr.sel.state != "": Text { text: Ctr.state-text(Ctr.sel.state); color: Ctr.state-color(Ctr.sel.state); vertical-alignment: center; font-weight: 700; }
+            Text { text: Ctr.sel.image; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if Ctr.busy: Text { text: "…"; color: Theme.muted; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            height: 24px;
+            alignment: start;
+            if Ctr.sel.kind == "ctr" && Ctr.sel.state != "running" && Ctr.sel.state != "paused": SmallButton { text: "Iniciar"; tint: Theme.ok; clicked => { Ctr.act(Ctr.sel, "start"); } }
+            if Ctr.sel.kind == "ctr" && Ctr.sel.state == "running": SmallButton { text: "Parar"; tint: Theme.warn; clicked => { Ctr.act(Ctr.sel, "stop"); } }
+            if Ctr.sel.kind == "ctr" && Ctr.sel.state == "running": SmallButton { text: "Reiniciar"; tint: Theme.muted; clicked => { Ctr.act(Ctr.sel, "restart"); } }
+            if Ctr.sel.kind == "ctr" && Ctr.sel.state == "running": SmallButton { text: "Pausar"; tint: Theme.muted; clicked => { Ctr.act(Ctr.sel, "pause"); } }
+            if Ctr.sel.kind == "ctr" && Ctr.sel.state == "paused": SmallButton { text: "Reanudar"; tint: Theme.ok; clicked => { Ctr.act(Ctr.sel, "unpause"); } }
+            if (Ctr.sel.kind == "ctr" && Ctr.sel.state == "running") || (Ctr.sel.kind == "pod" && Ctr.sel.state == "Running"): SmallButton {
+                text: "Terminal dentro";
+                tint: Theme.accent;
+                clicked => { Ctr.terminal(Ctr.sel); }
+            }
+            // Anfitrión: qué ven los invitados (sólo los del proyecto).
+            if !Ctr.guest && Ctr.sel.kind == "ctr" && (Ctr.sel.project == "" || Ctr.sel.project == "compartido"): SmallButton {
+                text: Ctr.sel.project == "compartido" ? "Dejar de compartir con la sala" : "Compartir con la sala";
+                tint: Ctr.sel.project == "compartido" ? Theme.warn : Theme.muted;
+                clicked => { Ctr.share(Ctr.sel, Ctr.sel.project != "compartido"); }
+            }
+            if !Ctr.guest: SmallButton {
+                text: Ctr.confirm == Ctr.sel.id ? "¿Seguro? Pulsa otra vez" : (Ctr.sel.kind == "pod" ? "Eliminar pod" : "Eliminar");
+                tint: Theme.error;
+                clicked => { Ctr.act(Ctr.sel, "remove"); }
+            }
+        }
+        if Ctr.sel.kind == "ctr": Text {
+            text: Ctr.sel.project == "compose" ? "Del proyecto (compose de esta carpeta): los invitados con el permiso containers lo ven."
+                : Ctr.sel.project == "carpeta" ? "Del proyecto (monta una carpeta del proyecto): los invitados con el permiso containers lo ven."
+                : Ctr.sel.project == "compartido" ? "Compartido con la sala a mano: los invitados con el permiso containers lo ven."
+                : "No es del proyecto: los invitados no lo ven.";
+            color: Ctr.sel.project != "" ? Theme.accent : Theme.muted;
+            font-size: Theme.font-small;
+        }
+        if Ctr.stats != "": Text { text: Ctr.stats; color: Theme.muted; font-size: Theme.font-small; }
+        HorizontalLayout {
+            height: 26px;
+            alignment: start;
+            Tab { text: "Registros"; on: Ctr.view == "logs"; clicked => { Ctr.view = "logs"; } }
+            if Ctr.sel.kind != "pod": Tab { text: "Detalle"; on: Ctr.view == "detail"; clicked => { Ctr.view = "detail"; } }
+            Rectangle { horizontal-stretch: 1; }
+            if Ctr.view == "detail" && !Ctr.guest && Ctr.sel.kind == "ctr": SmallButton {
+                y: 2px;
+                text: Ctr.reveal ? "Ocultar secretos" : "Mostrar secretos";
+                tint: Theme.muted;
+                clicked => { Ctr.reveal = !Ctr.reveal; Ctr.reveal-changed(Ctr.reveal); }
+            }
+            SmallButton { y: 2px; text: "Copiar"; tint: Theme.muted; clicked => { Ctr.copy(Ctr.view == "logs" ? Ctr.logs : Ctr.detail); } }
+        }
+        if Ctr.view == "logs" || Ctr.sel.kind == "pod": LogView { vertical-stretch: 1; text: Ctr.logs; }
+        if Ctr.view != "logs" && Ctr.sel.kind != "pod": TextEdit {
+            vertical-stretch: 1;
+            read-only: true;
+            text: Ctr.detail;
+            font-size: Theme.font-ui;
+        }
+    }
+}

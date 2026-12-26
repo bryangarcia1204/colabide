@@ -1,0 +1,374 @@
+import { Geo, FocusHub } from "geo.slint";
+// Explorador de archivos al estilo VS Code: árbol plegable, iconos por tipo,
+// menú contextual (clic derecho) y fila editable para crear o renombrar.
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons, Icon } from "widgets.slint";
+
+export struct TreeRow {
+    path: string,
+    name: string,
+    depth: int,
+    dir: bool,
+    open: bool,
+    editing: bool,
+    selected: bool,
+    active: bool,
+    badge: string,
+    tint: color,
+    // Estado de Git: letra (M, U, A, D…, "•" en carpetas con cambios) y color del nombre.
+    git: string,
+    git-color: color,
+    // Icono de un tema de iconos de VS Code (Material…); si no, el propio.
+    has-icon: bool,
+    icon: image,
+}
+
+// Fila editable: Intro confirma, Esc cancela, perder el foco confirma (VS Code).
+component InlineEdit inherits FocusScope {
+    in property <string> seed;
+    in property <int> select-end;
+    callback commit(string);
+    callback cancel();
+    property <bool> done: false;
+    height: 20px;
+    capture-key-pressed(e) => {
+        if (e.text == Key.Escape) {
+            root.done = true;
+            root.cancel();
+            return accept;
+        }
+        // Intro confirma aquí y se queda con la tecla: si no, el explorador la recibía
+        // después y abría la ruta vieja («No se puede visualizar …» tras renombrar).
+        if (e.text == Key.Return) {
+            if (!root.done) {
+                root.done = true;
+                root.commit(input.text);
+            }
+            return accept;
+        }
+        return reject;
+    }
+    input := LineEdit {
+        // Sin x/width el LineEdit quedaba centrado y desplazado respecto al nombre.
+        x: 0;
+        width: root.width;
+        height: 20px;
+        font-size: 12px;
+        text: root.seed;
+        accepted(t) => {
+            root.done = true;
+            root.commit(t);
+        }
+        changed has-focus => {
+            if (!self.has-focus && !root.done) {
+                root.done = true;
+                root.commit(self.text);
+            }
+        }
+        init => {
+            self.focus();
+            self.set-selection-offsets(0, root.select-end);
+        }
+    }
+}
+
+// Entrada del menú contextual propio del árbol: el atajo en su columna, alineado a la derecha
+// (el Menu de Slint sólo admite atajos en la barra de menús y los dejaba descolocados).
+export component CtxEntry inherits Rectangle {
+    in property <string> title;
+    in property <string> keys;
+    callback picked();
+    height: 24px;
+    border-radius: 4px;
+    background: cta.has-hover ? Theme.selected : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 24px;
+        Text { text: root.title; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if root.keys != "": Text { text: root.keys; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+    }
+    cta := TouchArea { clicked => { root.picked(); } }
+}
+
+export component CtxSep inherits Rectangle {
+    height: 9px;
+    Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.border; }
+}
+
+export component FileTree inherits Rectangle {
+    in property <[TreeRow]> rows;
+    in property <string> edit-seed;
+    in property <int> edit-select-end;
+    in property <string> empty-text;
+    // Entradas de las extensiones de VS Code (explorer/context) para la fila bajo el ratón.
+    in property <[string]> ext-menu;
+    // Alguna extensión trae entradas para el explorador (si no, pasar el ratón no avisa a Rust).
+    in property <bool> ext-menu-on: false;
+    // clic en una fila (ruta, es carpeta, Ctrl, Mayús)
+    callback row-clicked(string, bool, bool, bool);
+    // acción del menú: new-file | new-dir | rename | delete | copy-path | copy-rel
+    callback action(string, string);
+    callback commit(string);
+    callback cancel();
+    // Arrastrar y soltar: (ruta arrastrada, fila donde se suelta; -1/fuera = raíz).
+    callback move-row(string, int);
+    property <string> drag-path;
+    property <int> drag-from: -1;
+    property <int> drop-index: -1;
+    property <bool> dragging: false;
+    property <length> row-h: 22px;
+    property <bool> mod-ctrl;
+    property <bool> mod-shift;
+    // Ctrl/Mayús mantenidas (además de los modificadores del clic).
+    property <bool> held-ctrl;
+    property <bool> held-shift;
+    // Buscar escribiendo: Rust elige la fila y sube reveal-tick para hacerla visible.
+    in property <int> reveal-row: -1;
+    in property <int> reveal-tick;
+    callback type-ahead(string) -> bool;
+    changed reveal-tick => { root.scroll-to(root.reveal-row); }
+    function scroll-to(i: int) {
+        if (i < 0) {
+            return;
+        }
+        if (i * root.row-h < -lv.content-y) {
+            lv.content-y = -(i * root.row-h);
+        } else if ((i + 1) * root.row-h > -lv.content-y + lv.visible-height) {
+            lv.content-y = -((i + 1) * root.row-h - lv.visible-height);
+        }
+    }
+    // Menú contextual de una fila (propio, ver CtxEntry): fila, posición y fila bajo el ratón.
+    property <string> menu-path;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <int> hover-row: -1;
+    // Una fila que desaparece bajo el ratón (al plegar) no avisa de que el ratón ya no está encima.
+    property <int> row-count: root.rows.length;
+    changed row-count => {
+        if (root.hover-row >= root.row-count) {
+            root.hover-row = -1;
+        }
+    }
+    // Atajos del explorador cuando tiene el foco (tras pulsar una fila).
+    keys := FocusScope {
+        key-released(e) => {
+            if (e.text == Key.Control) { root.held-ctrl = false; }
+            if (e.text == Key.Shift) { root.held-shift = false; }
+            return reject;
+        }
+        changed has-focus => {
+            if (!self.has-focus) { root.held-ctrl = false; root.held-shift = false; }
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Control) { root.held-ctrl = true; return reject; }
+            if (e.text == Key.Shift) { root.held-shift = true; return reject; }
+            if (e.modifiers.control && (e.text == "a" || e.text == "A")) { root.action("select-all", ""); return accept; }
+            if (e.modifiers.control && (e.text == "c" || e.text == "C")) { root.action("copy", ""); return accept; }
+            if (e.modifiers.control && (e.text == "x" || e.text == "X")) { root.action("cut", ""); return accept; }
+            if (e.modifiers.control && (e.text == "v" || e.text == "V")) { root.action("paste", ""); return accept; }
+            if (e.text == Key.Delete) { root.action("delete-sel", ""); return accept; }
+            if (e.text == Key.F2) { root.action("rename-sel", ""); return accept; }
+            if (e.modifiers.alt && e.text == Key.Return) { root.action("props-sel", ""); return accept; }
+            // Intro abre lo seleccionado; escribir sólo lo selecciona (como VS Code).
+            if (e.text == Key.Return && !e.modifiers.control) { root.action("open-sel", ""); return accept; }
+            if (!e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && root.type-ahead(e.text)) { return accept; }
+            return reject;
+        }
+    ContextMenuArea {
+        // Sobre una fila manda el menú propio de la fila.
+        enabled: root.hover-row < 0;
+        Menu {
+            MenuItem { title: "Nuevo archivo…"; activated => { root.action("new-file", ""); } }
+            MenuItem { title: "Nueva carpeta…"; activated => { root.action("new-dir", ""); } }
+            MenuSeparator { }
+            MenuItem { title: "Pegar      Ctrl+V"; activated => { root.action("paste-root", ""); } }
+        }
+        if root.rows.length == 0: Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            text: root.empty-text;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        lv := ListView {
+            for r[i] in root.rows: Rectangle { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("file:" + r.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("file:" + r.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed absolute-position => { if (Geo.on) { Geo.place("file:" + r.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed width => { if (Geo.on) { Geo.place("file:" + r.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                height: root.row-h;
+                // Durante el arrastre se marca la carpeta de destino (la fila o su carpeta).
+                background: root.dragging && i == root.drop-index ? Theme.accent.with-alpha(0.19)
+                    : r.selected ? Theme.selected : (ta.has-hover && !root.dragging ? Theme.hover : transparent);
+                // La fila del clic derecho queda marcada (como VS Code) hasta el siguiente clic.
+                border-width: r.selected || (root.menu-path != "" && r.path == root.menu-path) ? 1px : 0;
+                border-color: root.menu-path != "" && r.path == root.menu-path ? Theme.accent : Theme.accent.with-alpha(0.33);
+                Rectangle {
+                    ta := TouchArea {
+                        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.default;
+                        // El menú del clic derecho se abre sin pasar por Rust: se prepara al entrar el ratón.
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.hover-row = i;
+                            } else if (root.hover-row == i) {
+                                root.hover-row = -1;
+                            }
+                            if (self.has-hover && root.ext-menu-on) { root.action("vsc-hover", r.path); }
+                        }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.move) {
+                                root.hover-row = i;
+                            }
+                            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down && !r.editing) {
+                                root.menu-path = r.path;
+                                root.menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                root.menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                row-menu.show();
+                                return;
+                            }
+                            if (e.button != PointerEventButton.left || r.editing) {
+                                return;
+                            }
+                            if (e.kind == PointerEventKind.down) {
+                                root.menu-path = "";
+                                root.mod-ctrl = e.modifiers.control || root.held-ctrl;
+                                root.mod-shift = e.modifiers.shift || root.held-shift;
+                                root.drag-path = r.path;
+                                root.drag-from = i;
+                                root.dragging = false;
+                            } else if (e.kind == PointerEventKind.up && root.dragging) {
+                                root.move-row(root.drag-path, root.drop-index);
+                            }
+                        }
+                        moved => {
+                            if (self.pressed && root.drag-from == i) {
+                                if (!root.dragging && abs(self.mouse-y - self.pressed-y) > 5px) {
+                                    root.dragging = true;
+                                }
+                                if (root.dragging) {
+                                    // La fila que se pulsó conserva el ratón: la de debajo se calcula por altura.
+                                    root.drop-index = i + floor(self.mouse-y / root.row-h);
+                                    if (root.drop-index >= root.rows.length || root.drop-index < 0) {
+                                        root.drop-index = -1;
+                                    }
+                                }
+                            }
+                        }
+                        clicked => {
+                            if (root.dragging) {
+                                root.dragging = false;
+                                root.drop-index = -1;
+                                return;
+                            }
+                            if (!r.editing) {
+                                FocusHub.leave();
+                                keys.focus();
+                                root.row-clicked(r.path, r.dir, root.mod-ctrl, root.mod-shift);
+                            }
+                        }
+                    }
+                    // Guías de sangría
+                    for d in r.depth: Rectangle {
+                        x: 14px + d * 12px;
+                        width: 1px;
+                        background: Theme.hover;
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px + r.depth * 12px;
+                        padding-right: 6px;
+                        spacing: 4px;
+                        Rectangle {
+                            width: 16px;
+                            if r.dir: Icon {
+                                y: 4px;
+                                width: 14px;
+                                height: 14px;
+                                icon: r.open ? Icons.chevron-down : Icons.chevron-right;
+                                tint: Theme.muted;
+                            }
+                        }
+                        Rectangle {
+                            width: 18px;
+                            if r.has-icon: Image { y: 2px; width: 16px; height: 16px; source: r.icon; image-fit: contain; }
+                            if r.dir && !r.has-icon: Icon {
+                                y: 3px;
+                                width: 16px;
+                                height: 16px;
+                                icon: r.open ? Icons.folder-open : Icons.folder;
+                                tint: #dcb67a;
+                            }
+                            if !r.dir && !r.has-icon && r.badge == "": Icon { y: 3px; width: 16px; height: 16px; icon: Icons.file; tint: Theme.muted; }
+                            if !r.dir && !r.has-icon && r.badge != "": Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: r.badge;
+                                color: r.tint;
+                                font-size: 9px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if !r.editing: Text {
+                            text: r.name;
+                            color: r.active ? Theme.accent : r.git-color.alpha > 0 ? r.git-color : Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if !r.editing && r.git != "": Text {
+                            text: r.git;
+                            color: r.git-color;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        if r.editing: InlineEdit {
+                            y: 1px;
+                            horizontal-stretch: 1;
+                            seed: root.edit-seed;
+                            select-end: root.edit-select-end;
+                            // El cuadro desaparece al terminar: el foco vuelve al explorador
+                            // (si no, se quedaba en ninguna parte y Supr/F2/flechas no hacían nada).
+                            commit(t) => { root.commit(t); keys.focus(); }
+                            cancel => { root.cancel(); keys.focus(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+    row-menu := PopupWindow {
+        x: min(root.menu-x, max(0px, root.width - self.width));
+        // Si no cabe hacia abajo, se abre hacia arriba desde el puntero (no tapa la fila marcada).
+        y: root.menu-y + self.height > root.height ? max(0px, root.menu-y - self.height) : root.menu-y;
+        width: 250px;
+        height: menu-lay.preferred-height;
+        Rectangle {
+            background: Theme.popup;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: Theme.shadow;
+            menu-lay := VerticalLayout {
+                padding: 4px;
+                CtxEntry { title: "Nuevo archivo…"; picked => { root.action("new-file", root.menu-path); } }
+                CtxEntry { title: "Nueva carpeta…"; picked => { root.action("new-dir", root.menu-path); } }
+                CtxSep { }
+                CtxEntry { title: "Cortar"; keys: "Ctrl+X"; picked => { root.action("cut", root.menu-path); } }
+                CtxEntry { title: "Copiar"; keys: "Ctrl+C"; picked => { root.action("copy", root.menu-path); } }
+                CtxEntry { title: "Pegar"; keys: "Ctrl+V"; picked => { root.action("paste", root.menu-path); } }
+                CtxSep { }
+                CtxEntry { title: "Renombrar…"; keys: "F2"; picked => { root.action("rename", root.menu-path); } }
+                CtxEntry { title: "Mover a la papelera"; keys: "Supr"; picked => { root.action("delete", root.menu-path); } }
+                CtxSep { }
+                CtxEntry { title: "Copiar ruta"; picked => { root.action("copy-path", root.menu-path); } }
+                CtxEntry { title: "Copiar ruta relativa"; picked => { root.action("copy-rel", root.menu-path); } }
+                CtxSep { }
+                CtxEntry { title: "Propiedades"; keys: "Alt+Intro"; picked => { root.action("props", root.menu-path); } }
+                if root.ext-menu.length > 0: CtxSep { }
+                for ext-title[ext-i] in root.ext-menu: CtxEntry { title: ext-title; picked => { root.action("vsc-menu:" + ext-i, root.menu-path); } }
+            }
+        }
+    }
+}

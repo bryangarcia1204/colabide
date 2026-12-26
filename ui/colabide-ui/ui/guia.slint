@@ -1,0 +1,104 @@
+// Modo guía de pruebas (COLABIDE_GUIA=pasos.json): una tarjeta con el paso y un anillo que
+// señala dónde pulsar. No tapa nada: sólo la tarjeta recoge clics.
+
+import { Theme } from "theme.slint";
+import { SmallButton } from "widgets.slint";
+import { LineEdit } from "std-widgets.slint";
+
+export global Guia {
+    in property <bool> active;
+    in property <string> title;
+    in property <string> text;
+    in property <int> step;
+    in property <int> total;
+    in property <bool> ring;
+    // Posición del anillo: desde la izquierda/arriba, o desde la derecha/abajo si from-right/from-bottom.
+    in property <length> off-x;
+    in property <length> off-y;
+    in property <bool> from-right;
+    in property <bool> from-bottom;
+    in property <length> radius: 20px;
+    in property <bool> finished;
+    in property <bool> calibrate;
+    callback calib(length, length);
+    callback track(length, length);
+    in-out property <string> note;
+    in-out property <bool> card-left;
+    callback answer(int); // 1 funciona, 0 falla, 2 saltar, 3 atrás
+}
+
+export component GuiaOverlay inherits Rectangle {
+    property <length> cx: Guia.from-right ? root.width - Guia.off-x : Guia.off-x;
+    property <length> cy: Guia.from-bottom ? root.height - Guia.off-y : Guia.off-y;
+    if Guia.ring && !Guia.finished: Rectangle {
+        x: root.cx - Guia.radius - 6px;
+        y: root.cy - Guia.radius - 6px;
+        width: (Guia.radius + 6px) * 2;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: #000000aa;
+    }
+    if Guia.ring && !Guia.finished: Rectangle {
+        x: root.cx - Guia.radius - 4px;
+        y: root.cy - Guia.radius - 4px;
+        width: (Guia.radius + 4px) * 2;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 4px;
+        border-color: #ffcc00;
+    }
+    if Guia.ring && !Guia.finished: Rectangle {
+        x: root.cx - 3px;
+        y: root.cy - 3px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: #ffcc00;
+    }
+    if Guia.calibrate: TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Guia.calib(self.mouse-x, self.mouse-y);
+            } else if (e.kind == PointerEventKind.move) {
+                Guia.track(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+    if Guia.total > 0: card := Rectangle {
+        width: 380px;
+        height: col.preferred-height;
+        x: Guia.card-left ? 60px : root.width - self.width - 16px;
+        y: root.height - self.height - 34px;
+        background: #1e2230f2;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: #ffcc00;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #000000aa;
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: Guia.finished ? "Pruebas terminadas" : "Paso " + Guia.step + " de " + Guia.total + " · " + Guia.title; color: #ffcc00; font-weight: 700; wrap: word-wrap; horizontal-stretch: 1; }
+                SmallButton { text: Guia.card-left ? "→" : "←"; clicked => { Guia.card-left = !Guia.card-left; } }
+            }
+            Text { text: Guia.text; color: Theme.text; wrap: word-wrap; font-size: 13px; }
+            if !Guia.finished: LineEdit { text <=> Guia.note; placeholder-text: "Nota opcional (qué pasó, si algo falla)"; font-size: 12px; }
+            if !Guia.finished: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "✓ Funciona"; tint: Theme.ok; clicked => { Guia.answer(1); } }
+                SmallButton { text: "✗ Falla"; tint: Theme.error; clicked => { Guia.answer(0); } }
+                SmallButton { text: "Saltar"; clicked => { Guia.answer(2); } }
+                if Guia.step > 1: SmallButton { text: "Atrás"; tint: Theme.muted; clicked => { Guia.answer(3); } }
+            }
+        }
+    }
+}

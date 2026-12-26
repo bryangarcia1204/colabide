@@ -1,0 +1,29 @@
+# Compilación
+/target
+/dist
+*.part
+
+# Ejecutables de Go (los genera scripts/dev.sh)
+/go/colabide-go/colabide-go
+/go/colabide-go/e2e
+/go/colabide-go/colabide
+
+# Generado por cbindgen en cada compilación
+/crates/colabide-core/include/colabide_core.h
+
+# Pruebas locales
+.colabide-test/
+*.orig-*
+
+# Editores y sistema
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Secretos (por si acaso)
+.env
+.env.*
+*.pem
+*.key

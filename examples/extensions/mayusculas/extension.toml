@@ -1,0 +1,16 @@
+id = "mayusculas"
+name = "Mayúsculas"
+version = "0.1.0"
+description = "Ejemplo: pasa la selección a mayúsculas y añade un snippet de Python"
+permissions = ["read", "write"]
+wasm = "extension.wasm"
+
+[[commands]]
+id = "upper"
+title = "Pasar la selección a mayúsculas"
+
+[[snippets]]
+language = "python"
+prefix = "ifmain"
+description = "bloque principal"
+body = "if __name__ == \"__main__\":\n    ${1:main()}"

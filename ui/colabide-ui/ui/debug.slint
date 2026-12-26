@@ -1,0 +1,271 @@
+// Depurador (DAP) al estilo de VS Code: barra con continuar/pausa/pasos/reiniciar/parar, pila de
+// llamadas, variables (se expanden pidiendo los hijos al adaptador), puntos de interrupción y
+// consola de depuración (salida del programa y evaluar expresiones). Lo maneja src/debug.rs.
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle } from "widgets.slint";
+import { Geo } from "geo.slint";
+import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
+
+export struct DbgFrame { id: int, name: string, place: string, current: bool }
+export struct DbgVar { key: string, name: string, value: string, kind: string, depth: int, expandable: bool, open: bool }
+export struct DbgLine { text: string, cat: string }
+
+export global Dbg {
+    // Fuente monoespaciada del editor (la pone main.slint); «monospace» a secas no siempre se resuelve.
+    in-out property <string> mono: "monospace";
+    in property <string> state;          // "" | starting | running | stopped | ended
+    in property <bool> active;           // hay una sesión (arrancando, en marcha o parada)
+    in property <string> title;          // configuración en marcha
+    in property <string> msg;
+    in property <bool> msg-bad;
+    in property <[string]> configs;
+    in-out property <int> config-index;
+    in property <[DbgFrame]> frames;
+    in property <[DbgVar]> vars;
+    in property <[DbgLine]> console;
+    in property <[string]> bp-list;      // "ruta:línea"
+    in-out property <string> expr;
+    // Dónde está parado: archivo (como lo abre el editor) y línea (0 = primera; -1 = ninguna).
+    in property <string> stop-path;
+    in property <int> stop-line: -1;
+    // Cambia cada vez que cambian los puntos: el editor vuelve a pedir los de su archivo.
+    in property <int> bp-rev;
+    callback shown();
+    callback act(string);               // start | continue | pause | next | in | out | restart | stop
+    callback toggle-bp(string, int);    // ruta, línea (0 = primera): clic en el margen
+    callback remove-bp(string);         // "ruta:línea"
+    callback pick-frame(int);
+    callback toggle-var(string);
+    callback evaluate();
+    callback clear-console();
+    pure callback bps-for(string, int) -> [int];
+}
+
+component DbgBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <string> key;
+    in property <color> tint: Theme.text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 26px;
+    height: 24px;
+    border-radius: 4px;
+    background: ta.has-hover && root.enabled ? Theme.elevated : transparent;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.glyph;
+        color: root.enabled ? root.tint : Theme.muted.with-alpha(0.45);
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    property <int> geo-tick: Geo.tick;
+    init => { if (Geo.on) { Geo.place("dbg:" + root.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed geo-tick => { if (Geo.on) { Geo.place("dbg:" + root.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    changed absolute-position => { if (Geo.on) { Geo.place("dbg:" + root.key, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+}
+
+// Los botones de siempre (F5 continuar, F10 paso sobre, F11 entrar, Mayús+F11 salir, Mayús+F5 parar).
+component DbgButtons inherits HorizontalLayout {
+    spacing: 2px;
+    alignment: start;
+    DbgBtn {
+        key: "continue";
+        glyph: Dbg.state == "running" ? "II" : "▶";
+        tint: Theme.accent;
+        enabled: Dbg.state == "stopped" || Dbg.state == "running";
+        clicked => { Dbg.act(Dbg.state == "running" ? "pause" : "continue"); }
+    }
+    DbgBtn { key: "next"; glyph: "↷"; enabled: Dbg.state == "stopped"; clicked => { Dbg.act("next"); } }
+    DbgBtn { key: "in"; glyph: "↓"; enabled: Dbg.state == "stopped"; clicked => { Dbg.act("in"); } }
+    DbgBtn { key: "out"; glyph: "↑"; enabled: Dbg.state == "stopped"; clicked => { Dbg.act("out"); } }
+    DbgBtn { key: "restart"; glyph: "↻"; tint: Theme.ok; clicked => { Dbg.act("restart"); } }
+    DbgBtn { key: "stop"; glyph: "■"; tint: Theme.error; clicked => { Dbg.act("stop"); } }
+}
+
+// Barra flotante encima del editor mientras hay una sesión.
+export component DebugBar inherits Rectangle {
+    width: bar.preferred-width;
+    height: 30px;
+    background: Theme.panel;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: Theme.shadow;
+    bar := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        DbgButtons { }
+    }
+}
+
+// Cabecera de sección plegable (como en VS Code), con el número de elementos a la derecha.
+component DbgHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> extra;
+    in-out property <bool> open: true;
+    height: 22px;
+    background: hta.has-hover ? Theme.elevated : Theme.panel;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text { width: 10px; text: root.open ? "▾" : "▸"; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+        Text { text: root.title; color: Theme.muted; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+        Text { horizontal-stretch: 1; text: root.extra; color: Theme.muted; font-size: Theme.font-small; horizontal-alignment: right; vertical-alignment: center; }
+    }
+    hta := TouchArea { clicked => { root.open = !root.open; } }
+}
+
+// Texto de una sección vacía.
+component DbgEmpty inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 12px;
+    padding-right: 8px;
+    height: 22px;
+    Text { text: root.text; color: Theme.muted; font-size: Theme.font-small; font-italic: true; overflow: elide; vertical-alignment: center; }
+}
+
+// Cada sección ocupa lo que su contenido (con tope y desplazamiento propio); la consola se queda
+// con el espacio que sobra.
+export component DebugSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "EJECUTAR Y DEPURAR"; close => { root.close(); } }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-bottom: 6px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            ComboBox {
+                horizontal-stretch: 1;
+                model: Dbg.configs;
+                current-index <=> Dbg.config-index;
+                enabled: !Dbg.active;
+            }
+            if !Dbg.active: SmallButton { text: "▶ Iniciar"; tint: Theme.ok; clicked => { Dbg.act("start"); } }
+        }
+        if Dbg.active: DbgButtons { }
+        if Dbg.msg != "": Text {
+            text: Dbg.msg;
+            color: Dbg.msg-bad ? Theme.error : Theme.muted;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+    }
+
+    fh := DbgHeader { title: "PILA DE LLAMADAS"; extra: Dbg.frames.length > 0 ? "" + Dbg.frames.length : ""; }
+    if fh.open && Dbg.frames.length == 0: DbgEmpty { text: "Sin programa parado"; }
+    if fh.open && Dbg.frames.length > 0: ListView {
+        height: min(154px, Dbg.frames.length * 22px);
+        for f[i] in Dbg.frames: Rectangle {
+            height: 22px;
+            background: f.current ? Theme.selected : fta.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 6px;
+                Text { text: f.name; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                Text {
+                    horizontal-stretch: 1;
+                    text: f.place;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            fta := TouchArea { clicked => { Dbg.pick-frame(i); } }
+        }
+    }
+
+    vh := DbgHeader { title: "VARIABLES"; extra: Dbg.vars.length > 0 ? "" + Dbg.vars.length : ""; }
+    if vh.open && Dbg.vars.length == 0: DbgEmpty { text: "Se ven al parar el programa"; }
+    if vh.open && Dbg.vars.length > 0: ListView {
+        height: min(260px, Dbg.vars.length * 20px);
+        for v in Dbg.vars: Rectangle {
+            height: 20px;
+            background: vta.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 6px + v.depth * 12px;
+                padding-right: 6px;
+                spacing: 4px;
+                Text { width: 10px; text: v.expandable ? (v.open ? "▾" : "▸") : ""; color: Theme.muted; vertical-alignment: center; }
+                Text { text: v.name + ":"; color: Theme.accent; font-family: Dbg.mono; font-size: 11px; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; text: v.value; color: Theme.text; font-family: Dbg.mono; font-size: 11px; overflow: elide; vertical-alignment: center; }
+            }
+            vta := TouchArea { clicked => { if (v.expandable) { Dbg.toggle-var(v.key); } } }
+        }
+    }
+
+    bh := DbgHeader { title: "PUNTOS DE INTERRUPCIÓN"; extra: Dbg.bp-list.length > 0 ? "" + Dbg.bp-list.length : ""; }
+    if bh.open && Dbg.bp-list.length == 0: DbgEmpty { text: "Ninguno: clic en el margen o F9"; }
+    if bh.open && Dbg.bp-list.length > 0: ListView {
+        height: min(120px, Dbg.bp-list.length * 20px);
+        for b in Dbg.bp-list: Rectangle {
+            height: 20px;
+            background: bta.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 6px;
+                Rectangle {
+                    width: 10px;
+                    Rectangle { x: 1px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 4px; background: #e51400; }
+                }
+                Text { horizontal-stretch: 1; text: b; color: Theme.text; font-size: Theme.font-small; overflow: elide; vertical-alignment: center; }
+                Text { text: bta.has-hover ? "✕" : ""; color: Theme.muted; vertical-alignment: center; }
+            }
+            bta := TouchArea { clicked => { Dbg.remove-bp(b); } }
+        }
+    }
+
+    ch := DbgHeader { title: "CONSOLA DE DEPURACIÓN"; }
+    if ch.open: ListView {
+        vertical-stretch: 1;
+        min-height: 60px;
+        property <int> lines: Dbg.console.length;
+        // Siempre a la vista lo último que llegó.
+        changed lines => { self.content-y = min(0px, self.visible-height - self.content-height); }
+        for l in Dbg.console: Text {
+            x: 8px;
+            width: parent.width - 16px;
+            text: l.text;
+            // stderr en rojo; lo del propio adaptador y los puntos pendientes, atenuados (información).
+            color: l.cat == "stderr" ? Theme.error : l.cat == "input" ? Theme.accent : l.cat == "result" ? Theme.ok
+                : l.cat == "console" || l.cat == "adapter" || l.cat == "pending" ? Theme.muted : Theme.text;
+            font-italic: l.cat == "pending";
+            font-family: Dbg.mono;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    if ch.open: HorizontalLayout {
+        padding: 6px;
+        spacing: 6px;
+        LineEdit {
+            property <int> geo-tick: Geo.tick;
+            init => { if (Geo.on) { Geo.place("edit:dbg-expr", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            changed geo-tick => { if (Geo.on) { Geo.place("edit:dbg-expr", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            horizontal-stretch: 1;
+            text <=> Dbg.expr;
+            placeholder-text: Dbg.state == "stopped" ? "Expresión (Intro)" : "Pausa para evaluar";
+            accepted => { Dbg.evaluate(); }
+        }
+        SmallButton { text: "Limpiar"; clicked => { Dbg.clear-console(); } }
+    }
+    // Consola plegada: el hueco queda abajo, no entre las secciones.
+    if !ch.open: Rectangle { vertical-stretch: 1; }
+}

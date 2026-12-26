@@ -1,0 +1,450 @@
+import { Geo } from "geo.slint";
+// Fase 10, punto 6: herramientas sueltas. Panel lateral con la lista y la herramienta en el
+// centro. Las expresiones regulares se prueban en la UI (fancy-regex); el resto lo calcula
+// colabide-go en este equipo (tool.*), nunca el del anfitrión.
+
+import { Theme } from "theme.slint";
+import { SmallButton, PanelTitle } from "widgets.slint";
+import { CheckBox, ComboBox, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+
+export struct ToolRx { label: string, text: string, groups: string }
+export struct ToolKV { k: string, v: string }
+export struct ToolDiff { kind: string, text: string, a: string, b: string }
+export struct ToolPort { proto: string, addr: string, port: int, pid: int, process: string, mine: bool, public: bool }
+export struct ToolEnv { key: string, value: string, secret: bool, comment: string }
+export struct ToolDisk { id: string, name: string, kind: string, path: string, size: string, age: string, who: string, benefit: string, risk: string, how: string, safe: bool }
+
+export global Tools {
+    in-out property <bool> open;
+    in-out property <string> tool: "regex";
+    callback shown();
+    callback pick(string);
+    callback copy(string);
+    // Expresiones regulares
+    in-out property <string> rx-pattern;
+    in-out property <string> rx-text;
+    in-out property <string> rx-replace;
+    in-out property <bool> rx-i;
+    in-out property <bool> rx-m;
+    in-out property <bool> rx-s;
+    in property <string> rx-info;
+    in property <bool> rx-bad;
+    in property <[ToolRx]> rx-matches;
+    in property <string> rx-result;
+    callback rx-changed();
+    // JSON / YAML
+    in-out property <string> js-in;
+    in property <string> js-out;
+    in property <string> js-msg;
+    callback js-run(string);
+    // JWT
+    in-out property <string> jwt-in;
+    in-out property <string> jwt-secret;
+    in property <string> jwt-header;
+    in property <string> jwt-payload;
+    in property <string> jwt-notes;
+    in property <int> jwt-state; // 0 sin comprobar, 1 bien, 2 mal / caducado
+    callback jwt-run();
+    // Codificaciones y hashes
+    in-out property <string> cd-in;
+    in property <string> cd-out;
+    in property <string> cd-msg;
+    in property <[ToolKV]> hashes;
+    callback cd-run(string);
+    // Comparar
+    in-out property <string> df-a;
+    in-out property <string> df-b;
+    in-out property <bool> df-ignore;
+    in property <[ToolDiff]> df-lines;
+    in property <string> df-info;
+    callback df-run();
+    // Puertos
+    in property <[ToolPort]> ports;
+    in property <string> pt-msg;
+    in property <int> pt-confirm;
+    in-out property <string> pt-filter;
+    callback pt-refresh();
+    callback pt-kill(int);
+    // .env
+    in property <[string]> env-files;
+    in-out property <int> env-file-index;
+    in property <[ToolEnv]> env-rows;
+    in property <string> env-msg;
+    in property <string> env-warning;
+    in property <bool> env-dirty;
+    in-out property <bool> env-reveal;
+    in property <bool> guest;
+    callback env-load(string);
+    callback env-set(int, string, string);
+    callback env-add();
+    callback env-del(int);
+    callback env-save();
+    // Espacio en disco
+    in property <[ToolDisk]> disk-rows;
+    in property <string> disk-msg;
+    in property <string> disk-total;
+    in property <string> disk-confirm;
+    in property <bool> disk-busy;
+    in-out property <bool> disk-safe-only;
+    in-out property <int> disk-days;
+    callback disk-scan();
+    callback disk-filter();
+    callback disk-clean(string);
+}
+
+component Hint inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+component Item inherits Rectangle {
+    property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("tool:" + root.text, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("tool:" + root.text, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> on;
+    callback clicked();
+    height: 40px;
+    border-radius: 4px;
+    background: on ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+    ta := TouchArea { clicked => { root.clicked(); } }
+    VerticalLayout {
+        padding-left: 8px;
+        padding-top: 3px;
+        Text { text: root.text; color: Theme.text; }
+        Text { text: root.detail; color: Theme.muted; font-size: Theme.font-small; overflow: elide; }
+    }
+}
+
+export component ToolsSide inherits VerticalLayout {
+    callback close();
+    PanelTitle { title: "HERRAMIENTAS"; close => { root.close(); } }
+    VerticalLayout {
+        padding: 4px;
+        alignment: start;
+        Item { text: "Expresiones regulares"; detail: "probar, grupos, reemplazar"; on: Tools.open && Tools.tool == "regex"; clicked => { Tools.pick("regex"); } }
+        Item { text: "JSON y YAML"; detail: "formatear, validar, convertir"; on: Tools.open && Tools.tool == "json"; clicked => { Tools.pick("json"); } }
+        Item { text: "JWT"; detail: "leer un token y comprobar su firma"; on: Tools.open && Tools.tool == "jwt"; clicked => { Tools.pick("jwt"); } }
+        Item { text: "Base64, URL y hashes"; detail: "codificar, decodificar, MD5/SHA"; on: Tools.open && Tools.tool == "codec"; clicked => { Tools.pick("codec"); } }
+        Item { text: "Comparar textos"; detail: "diferencias por líneas"; on: Tools.open && Tools.tool == "diff"; clicked => { Tools.pick("diff"); } }
+        Item { text: "Puertos en uso"; detail: "qué escucha en este equipo"; on: Tools.open && Tools.tool == "ports"; clicked => { Tools.pick("ports"); } }
+        Item { text: "Editor de .env"; detail: "con los secretos ocultos"; on: Tools.open && Tools.tool == "env"; clicked => { Tools.pick("env"); } }
+        Item { text: "Espacio en disco"; detail: "cachés y compilaciones: qué borrar"; on: Tools.open && Tools.tool == "disk"; clicked => { Tools.pick("disk"); } }
+    }
+    Rectangle { vertical-stretch: 1; }
+}
+
+component Out inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.text;
+    background: Theme.panel;
+    border-radius: 4px;
+    ScrollView {
+        VerticalLayout {
+            padding: 6px;
+            alignment: start;
+            Text { text: root.text; font-family: Theme.mono; font-size: Theme.font-small; color: root.fg; wrap: word-wrap; }
+        }
+    }
+}
+
+export component ToolsView inherits Rectangle {
+    background: Theme.bg;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // ---------- expresiones regulares ----------
+        if Tools.tool == "regex": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                height: 32px;
+                LineEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:rx-pattern", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:rx-pattern", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Tools.rx-pattern; placeholder-text: "Expresión, p. ej. (\\w+)@(\\w+)\\.com"; font-size: Theme.font-ui; edited => { Tools.rx-changed(); } }
+                CheckBox { text: "i"; checked <=> Tools.rx-i; toggled => { Tools.rx-changed(); } }
+                CheckBox { text: "m"; checked <=> Tools.rx-m; toggled => { Tools.rx-changed(); } }
+                CheckBox { text: "s"; checked <=> Tools.rx-s; toggled => { Tools.rx-changed(); } }
+            }
+            Hint { text: "i: sin distinguir mayúsculas · m: ^ y $ por línea · s: el punto también casa saltos de línea. Admite (?=…), (?<=…) y \\1."; }
+            Text { text: Tools.rx-info; color: Tools.rx-bad ? Theme.error : Theme.accent; font-size: Theme.font-small; wrap: word-wrap; }
+            TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:rx-text", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:rx-text", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Tools.rx-text; vertical-stretch: 1; font-size: Theme.font-small; edited => { Tools.rx-changed(); } }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for m in Tools.rx-matches: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: m.label; color: Theme.muted; font-size: Theme.font-small; width: 110px; }
+                        Text { text: m.text; color: Theme.ok; font-family: Theme.mono; font-size: Theme.font-small; overflow: elide; }
+                        Text { text: m.groups; color: Theme.muted; font-family: Theme.mono; font-size: Theme.font-small; overflow: elide; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 30px;
+                LineEdit { text <=> Tools.rx-replace; placeholder-text: "Reemplazar por… ($1, $2 o ${nombre})"; edited => { Tools.rx-changed(); } }
+                SmallButton { y: 4px; text: "Copiar resultado"; clicked => { Tools.copy(Tools.rx-result); } }
+            }
+            if Tools.rx-replace != "": Out { text: Tools.rx-result; height: 90px; }
+        }
+
+        // ---------- JSON / YAML ----------
+        if Tools.tool == "json": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "Formatear"; tint: Theme.accent; clicked => { Tools.js-run("format"); } }
+                SmallButton { text: "Compactar"; clicked => { Tools.js-run("minify"); } }
+                SmallButton { text: "Ordenar claves"; clicked => { Tools.js-run("sort"); } }
+                SmallButton { text: "JSON → YAML"; clicked => { Tools.js-run("to_yaml"); } }
+                SmallButton { text: "YAML → JSON"; clicked => { Tools.js-run("from_yaml"); } }
+                SmallButton { text: "Copiar"; clicked => { Tools.copy(Tools.js-out); } }
+            }
+            if Tools.js-msg != "": Text { text: Tools.js-msg; color: Theme.error; font-size: Theme.font-small; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:js-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:js-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Tools.js-in; font-size: Theme.font-small; }
+                Out { text: Tools.js-out; }
+            }
+        }
+
+        // ---------- JWT ----------
+        if Tools.tool == "jwt": VerticalLayout {
+            spacing: 6px;
+            TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:jwt-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:jwt-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Tools.jwt-in; height: 80px; font-size: Theme.font-small; edited => { Tools.jwt-run(); } }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 30px;
+                LineEdit { text <=> Tools.jwt-secret; input-type: password; placeholder-text: "Secreto HMAC para comprobar la firma (opcional; no se guarda)"; edited => { Tools.jwt-run(); } }
+            }
+            if Tools.jwt-notes != "": Text {
+                text: Tools.jwt-notes;
+                color: Tools.jwt-state == 2 ? Theme.error : (Tools.jwt-state == 1 ? Theme.ok : Theme.muted);
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+            Hint { text: "Se decodifica en tu equipo: el token no sale a ningún sitio."; }
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                VerticalLayout { spacing: 4px; Hint { text: "Cabecera"; } Out { text: Tools.jwt-header; } }
+                VerticalLayout { spacing: 4px; Hint { text: "Contenido"; } Out { text: Tools.jwt-payload; } }
+            }
+        }
+
+        // ---------- codificaciones y hashes ----------
+        if Tools.tool == "codec": VerticalLayout {
+            spacing: 6px;
+            TextEdit { property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("edit:cd-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("edit:cd-in", self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } text <=> Tools.cd-in; vertical-stretch: 1; font-size: Theme.font-small; edited => { Tools.cd-run(""); } }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                SmallButton { text: "→ Base64"; clicked => { Tools.cd-run("b64enc"); } }
+                SmallButton { text: "→ Base64 URL"; clicked => { Tools.cd-run("b64urlenc"); } }
+                SmallButton { text: "Base64 →"; clicked => { Tools.cd-run("b64dec"); } }
+                SmallButton { text: "→ URL"; clicked => { Tools.cd-run("urlenc"); } }
+                SmallButton { text: "URL →"; clicked => { Tools.cd-run("urldec"); } }
+                SmallButton { text: "→ Hex"; clicked => { Tools.cd-run("hexenc"); } }
+                SmallButton { text: "Hex →"; clicked => { Tools.cd-run("hexdec"); } }
+                SmallButton { text: "→ HTML"; clicked => { Tools.cd-run("htmlenc"); } }
+                SmallButton { text: "HTML →"; clicked => { Tools.cd-run("htmldec"); } }
+            }
+            if Tools.cd-msg != "": Text { text: Tools.cd-msg; color: Theme.error; font-size: Theme.font-small; }
+            HorizontalLayout {
+                spacing: 6px;
+                Out { text: Tools.cd-out; height: 80px; }
+                SmallButton { y: 4px; text: "Copiar"; clicked => { Tools.copy(Tools.cd-out); } }
+            }
+            for h in Tools.hashes: HorizontalLayout {
+                spacing: 8px;
+                height: 20px;
+                Text { text: h.k; color: Theme.muted; font-size: Theme.font-small; width: 60px; }
+                Text { text: h.v; font-family: Theme.mono; font-size: Theme.font-small; color: Theme.text; overflow: elide; }
+                hta := TouchArea { width: 50px; clicked => { Tools.copy(h.v); } Text { text: "copiar"; color: hta.has-hover ? Theme.accent : Theme.muted; font-size: Theme.font-small; } }
+            }
+        }
+
+        // ---------- comparar ----------
+        if Tools.tool == "diff": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                height: 160px;
+                TextEdit { text <=> Tools.df-a; font-size: Theme.font-small; }
+                TextEdit { text <=> Tools.df-b; font-size: Theme.font-small; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                SmallButton { text: "Comparar"; tint: Theme.accent; clicked => { Tools.df-run(); } }
+                CheckBox { text: "Ignorar espacios"; checked <=> Tools.df-ignore; toggled => { Tools.df-run(); } }
+                Text { text: Tools.df-info; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for l in Tools.df-lines: Rectangle {
+                        height: 18px;
+                        background: l.kind == "+" ? Theme.added.with-alpha(0.18) : (l.kind == "-" ? Theme.removed.with-alpha(0.18) : transparent);
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: l.a; width: 36px; horizontal-alignment: right; color: Theme.muted; font-family: Theme.mono; font-size: Theme.font-small; }
+                            Text { text: l.b; width: 36px; horizontal-alignment: right; color: Theme.muted; font-family: Theme.mono; font-size: Theme.font-small; }
+                            Text { text: l.kind; width: 12px; color: l.kind == "+" ? Theme.added : Theme.removed; font-family: Theme.mono; font-size: Theme.font-small; }
+                            Text { text: l.text; font-family: Theme.mono; font-size: Theme.font-small; color: Theme.text; overflow: elide; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- puertos ----------
+        if Tools.tool == "ports": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                height: 30px;
+                LineEdit { text <=> Tools.pt-filter; placeholder-text: "Filtrar por puerto o programa"; }
+                SmallButton { y: 4px; text: "Actualizar"; clicked => { Tools.pt-refresh(); } }
+            }
+            Hint { text: "Lo que escucha en ESTE equipo. «Todas las redes»: accesible desde fuera si el cortafuegos lo deja. Sólo puedes parar procesos tuyos."; }
+            if Tools.pt-msg != "": Text { text: Tools.pt-msg; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for p in Tools.ports: Rectangle {
+                        height: (Tools.pt-filter == "" || ("" + p.port) == Tools.pt-filter || p.process == Tools.pt-filter) ? 24px : 0px;
+                        visible: self.height > 0;
+                        background: pta.has-hover ? Theme.hover : transparent;
+                        pta := TouchArea { }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-left: 4px;
+                            Text { text: p.port; width: 56px; color: Theme.accent; font-family: Theme.mono; vertical-alignment: center; }
+                            Text { text: p.proto; width: 30px; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; }
+                            Text { text: p.public ? "todas las redes" : p.addr; width: 130px; color: p.public ? Theme.warn : Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; }
+                            Text { text: p.process == "" ? "(de otro usuario)" : p.process + "  ·  " + p.pid; color: Theme.text; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; }
+                            if p.mine && p.pid > 0: SmallButton {
+                                y: 2px;
+                                text: Tools.pt-confirm == p.pid ? "¿Seguro?" : "Parar";
+                                tint: Tools.pt-confirm == p.pid ? Theme.error : Theme.muted;
+                                clicked => { Tools.pt-kill(p.pid); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- espacio en disco ----------
+        if Tools.tool == "disk": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                height: 32px;
+                SmallButton { y: 5px; text: Tools.disk-busy ? "Midiendo…" : "Volver a medir"; clicked => { if (!Tools.disk-busy) { Tools.disk-scan(); } } }
+                CheckBox { text: "Sólo lo que se puede borrar sin riesgo"; checked <=> Tools.disk-safe-only; toggled => { Tools.disk-filter(); } }
+                ComboBox {
+                    width: 210px;
+                    model: ["Cualquier antigüedad", "Sin usar hace +30 días", "Sin usar hace +90 días", "Sin usar hace +1 año"];
+                    current-index <=> Tools.disk-days;
+                    selected => { Tools.disk-filter(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Tools.disk-rows.length > 0: SmallButton {
+                    y: 5px;
+                    text: Tools.disk-confirm == "*" ? "¿Seguro? Se limpia todo lo de la lista" : "Limpiar todo lo de la lista";
+                    tint: Tools.disk-confirm == "*" ? Theme.error : Theme.muted;
+                    clicked => { Tools.disk-clean("*"); }
+                }
+            }
+            Hint { text: "Lo que los lenguajes y herramientas dejan en este equipo al compilar y descargar. Casi todo se vuelve a crear solo, pero tenerlo ahorra tiempo e internet: cada entrada dice quién lo crea, para qué sirve y qué pasa si lo borras."; }
+            if Tools.disk-total != "": Text { text: Tools.disk-total; color: Theme.text; font-size: Theme.font-small; }
+            if Tools.disk-msg != "": Text { text: Tools.disk-msg; color: Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for d in Tools.disk-rows: Rectangle {
+                        property <int> geo-tick: Geo.tick; init => { if (Geo.on) { Geo.place("disk:" + d.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } } changed geo-tick => { if (Geo.on) { Geo.place("disk:" + d.path, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: d.name; color: Theme.text; font-weight: 700; overflow: elide; }
+                                    Text { text: d.size; color: Theme.accent; font-weight: 700; }
+                                    Text { text: d.kind + " · " + d.age; color: Theme.muted; font-size: Theme.font-small; vertical-alignment: center; overflow: elide; }
+                                }
+                                Text { text: d.path; color: Theme.muted; font-family: Theme.mono; font-size: Theme.font-small; overflow: elide; }
+                                Hint { text: "Lo crea: " + d.who; }
+                                Hint { text: "Para qué sirve: " + d.benefit; }
+                                Text { text: "Si lo borras: " + d.risk; color: d.safe ? Theme.muted : Theme.warn; font-size: Theme.font-small; wrap: word-wrap; }
+                                Hint { text: "Cómo se limpia: " + d.how; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SmallButton {
+                                    text: Tools.disk-confirm == d.id ? "¿Seguro? Liberar " + d.size : "Limpiar";
+                                    tint: Tools.disk-confirm == d.id ? Theme.error : Theme.muted;
+                                    clicked => { Tools.disk-clean(d.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- .env ----------
+        if Tools.tool == "env": VerticalLayout {
+            spacing: 6px;
+            if Tools.guest: Hint { text: "Los .env del anfitrión no se comparten con los invitados."; }
+            if !Tools.guest: HorizontalLayout {
+                spacing: 6px;
+                height: 32px;
+                ComboBox { width: 180px; model: Tools.env-files; current-index <=> Tools.env-file-index; selected(v) => { Tools.env-load(v); } }
+                SmallButton { y: 5px; text: Tools.env-reveal ? "Ocultar secretos" : "Mostrar secretos"; clicked => { Tools.env-reveal = !Tools.env-reveal; } }
+                SmallButton { y: 5px; text: "+ Variable"; clicked => { Tools.env-add(); } }
+                SmallButton { y: 5px; text: Tools.env-dirty ? "Guardar *" : "Guardar"; tint: Tools.env-dirty ? Theme.accent : Theme.muted; clicked => { Tools.env-save(); } }
+            }
+            if Tools.env-warning != "": Text { text: Tools.env-warning; color: Theme.error; font-size: Theme.font-small; wrap: word-wrap; }
+            if Tools.env-msg != "": Text { text: Tools.env-msg; color: Theme.muted; font-size: Theme.font-small; wrap: word-wrap; }
+            if !Tools.guest: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 3px;
+                    for r[i] in Tools.env-rows: HorizontalLayout {
+                        spacing: 6px;
+                        height: r.key == "" ? (r.comment == "" ? 6px : 20px) : 30px;
+                        if r.key == "": Text { text: r.comment; color: Theme.muted; font-family: Theme.mono; font-size: Theme.font-small; vertical-alignment: center; }
+                        if r.key != "": LineEdit { width: 220px; text: r.key; font-size: Theme.font-small; edited(t) => { Tools.env-set(i, t, r.value); } }
+                        if r.key != "": LineEdit {
+                            text: r.value;
+                            font-size: Theme.font-small;
+                            input-type: r.secret && !Tools.env-reveal ? InputType.password : InputType.text;
+                            edited(t) => { Tools.env-set(i, r.key, t); }
+                        }
+                        if r.key != "" && r.secret: Text { text: "secreto"; color: Theme.warn; font-size: Theme.font-small; vertical-alignment: center; }
+                        if r.key != "": SmallButton { y: 4px; text: "×"; tint: Theme.muted; clicked => { Tools.env-del(i); } }
+                    }
+                }
+            }
+        }
+    }
+}

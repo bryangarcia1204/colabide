@@ -1,0 +1,54 @@
+[package]
+name = "colabide-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Motor de ColabIDE: red, cripto, transferencias y verificación (API C para el orquestador Go)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Escaneo YARA-X de archivos de riesgo. Pesado de compilar (wasmtime): no va por defecto.
+yara = ["dep:yara-x"]
+# Ganchos de pruebas (relay apagado, trazas de la llamada…). Nunca en el paquete.
+pruebas = []
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+bytes.workspace = true
+blake3.workspace = true
+infer.workspace = true
+sha2.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
+axum.workspace = true
+hyper-util.workspace = true
+# Ya estaba (lo usan axum y reqwest): sólo para el Upgrade de las llamadas.
+hyper = "1"
+socket2.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+memmap2.workspace = true
+libc.workspace = true
+yrs.workspace = true
+base64.workspace = true
+yara-x = { workspace = true, optional = true }
+wasmi.workspace = true
+toml.workspace = true
+iroh.workspace = true
+
+[dev-dependencies]
+# Extensiones de prueba escritas en texto (sin compilador a WASM)
+wat.workspace = true
+
+[build-dependencies]
+cbindgen = "0.29"
