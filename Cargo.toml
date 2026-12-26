@@ -5,7 +5,7 @@ members = ["crates/colabide-core", "crates/colabide-ssh", "ui/colabide-ui"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 
 # Versiones alineadas con las de ~/Proyectos/localsend/packages/core cuando coinciden.
 # Sin compilar todavía: se fijan en Cargo.lock en la primera compilación.
