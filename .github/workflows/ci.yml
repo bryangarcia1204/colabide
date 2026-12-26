@@ -39,7 +39,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/colabide-go/go.mod
           cache-dependency-path: go/colabide-go/go.sum
@@ -83,7 +83,7 @@ jobs:
             libasound2-dev libopus-dev libvpx-dev libudev-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/colabide-go/go.mod
           cache-dependency-path: go/colabide-go/go.sum
