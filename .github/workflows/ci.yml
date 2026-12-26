@@ -89,7 +89,7 @@ jobs:
           cache-dependency-path: go/colabide-go/go.sum
       - name: Empaquetar (falla si queda algún gancho de pruebas)
         run: COLABIDE_YARA=0 scripts/package.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: colabide-linux-x86_64
           path: |
