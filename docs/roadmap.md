@@ -678,6 +678,16 @@ Pendiente (no hecho en esta fase):
   tienen título no salen (antes, ids en crudo como «debugpy.debugInTerminal»).
 - Barra de actividad: con muchas extensiones, las vistas que no caben van al botón «…» (menú con
   icono y nombre); en ventanas bajas los botones se encogen. Antes se solapaban o salían de la ventana.
+
+### 02/01: rebote del editor y CI de Dependabot
+- Editor (archivos de más de 400 líneas): al bajar con la rueda la vista ya no vuelve al cursor. Había dos
+  causas: Slint lleva todo Flickable hasta el cursor del TextInput con foco cada vez que éste se recoloca
+  (también al rehacer la ventana de líneas), y vista.rs rehacía la ventana alrededor del cursor aunque no se
+  hubiera movido. El editor usa ahora una vista desplazable propia (la rueda la mueve nuestro código) y
+  sólo sigue al cursor cuando se mueve de verdad. Probado con la rueda real: 1200 líneas arriba y abajo
+  sin saltos, y las flechas siguen llevando la vista al cursor.
+- CI: russh 0.67 hizo `client::Config` no exhaustivo; el código ya compila con la 0.66 y la 0.67.
+  Dependabot agrupa sólo los parches; cada subida menor o mayor va en su PR (en Rust una 0.x menor rompe).
 - Terminales de extensiones: no abren el panel salvo que la extensión llame a show().
 - Pruebas con ratón y teclado reales hechas de todo lo anterior. Quedan (siguiente sesión): ajustes
   (Restablecer/X), tarea dos veces, paleta «>» con desplazamiento, terminal en tema claro, herramientas

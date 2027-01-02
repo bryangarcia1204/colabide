@@ -1,14 +1,25 @@
-# Avisos de dependencias nuevas (una vez por semana, agrupadas).
+# Avisos de dependencias nuevas (una vez por semana).
+# Sólo los parches (x.y.Z) van juntos en un PR. Las subidas de versión menor o mayor van cada una
+# en su PR: en Rust una 0.66 → 0.67 rompe la API igual que una mayor (pasó con russh), y si iban
+# todas juntas, una sola que no compilaba dejaba sin subir las demás.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
-    groups: { rust: { patterns: ["*"] } }
+    open-pull-requests-limit: 10
+    groups:
+      rust-parches:
+        patterns: ["*"]
+        update-types: ["patch"]
   - package-ecosystem: gomod
     directory: /go/colabide-go
     schedule: { interval: weekly }
-    groups: { go: { patterns: ["*"] } }
+    open-pull-requests-limit: 10
+    groups:
+      go-parches:
+        patterns: ["*"]
+        update-types: ["patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

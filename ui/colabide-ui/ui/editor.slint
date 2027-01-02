@@ -225,229 +225,251 @@ export component CodeEditor inherits Rectangle {
                 root.alt-click(root.mouse-line, root.mouse-col);
             }
         }
-    fl := Flickable {
-        // Arrastrar con el ratón selecciona texto (no desplaza); la rueda sí desplaza.
-        interactive: false;
-        content-width: max(self.width, root.gutter + input.preferred-width + 60px);
-        content-height: max(self.height, (root.windowed ? root.line-count * root.lh : input.preferred-height) + 2 * root.pad + 40px);
-
+    // Vista desplazable propia (antes un Flickable). Slint lleva todo Flickable hasta el cursor
+    // del TextInput con foco cada vez que éste se recoloca, también cuando vista.rs vuelve a poner
+    // la selección al rehacer la ventana mientras se baja con la rueda: la vista rebotaba al
+    // cursor. Aquí sólo nuestro código (que respeta «quiet») la mueve.
+    fl := Rectangle {
+        clip: true;
+        in-out property <length> content-x: 0px;
+        in-out property <length> content-y: 0px;
+        property <length> content-width: max(fl.width, root.gutter + input.preferred-width + 60px);
+        property <length> content-height: max(fl.height, (root.windowed ? root.line-count * root.lh : input.preferred-height) + 2 * root.pad + 40px);
+        // La rueda (con Mayús, en horizontal). Va debajo del contenido, que no la usa.
+        TouchArea {
+            scroll-event(e) => {
+                let horiz = e.modifiers.shift && e.delta-x == 0px;
+                let dx = horiz ? e.delta-y : e.delta-x;
+                let dy = horiz ? 0px : e.delta-y;
+                fl.content-x = min(0px, max(fl.width - fl.content-width, fl.content-x + dx));
+                fl.content-y = min(0px, max(fl.height - fl.content-height, fl.content-y + dy));
+                accept
+            }
+        }
         Rectangle {
-            x: 0;
-            y: 0;
-            width: root.gutter - 8px;
+            x: fl.content-x;
+            y: fl.content-y;
+            width: fl.content-width;
             height: fl.content-height;
-            background: Theme.bg;
-            gutter-text := Text {
+
+            Rectangle {
                 x: 0;
-                y: root.pad + root.win-line * root.lh;
-                width: parent.width;
-                text: root.lines;
+                y: 0;
+                width: root.gutter - 8px;
+                height: fl.content-height;
+                background: Theme.bg;
+                gutter-text := Text {
+                    x: 0;
+                    y: root.pad + root.win-line * root.lh;
+                    width: parent.width;
+                    text: root.lines;
+                    font-family: root.font;
+                    font-size: root.font-size;
+                    color: Theme.muted;
+                    horizontal-alignment: right;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.gutter-clicked(floor((self.mouse-y - root.pad) / root.lh)); }
+                }
+            }
+
+            // Depurador: puntos rojos en el margen y la línea donde está parado.
+            for b in root.breakpoints: Rectangle {
+                x: 3px;
+                y: root.pad + b * root.lh + (root.lh - self.height) / 2;
+                width: min(10px, root.lh - 4px);
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #e51400;
+            }
+            if root.debug-line >= 0: Rectangle {
+                x: 0;
+                y: root.pad + root.debug-line * root.lh;
+                width: fl.content-width;
+                height: root.lh;
+                background: #ffcc0030;
+                Text {
+                    x: 2px;
+                    height: root.lh;
+                    text: "▶";
+                    color: #ffcc00;
+                    font-size: root.font-size - 3px;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.blame-text != "": Text {
+                x: root.gutter + (root.blame-col + 4) * root.cw;
+                y: root.pad + root.blame-line * root.lh;
+                text: root.blame-text;
+                color: Theme.muted;
                 font-family: root.font;
                 font-size: root.font-size;
-                color: Theme.muted;
-                horizontal-alignment: right;
             }
-            TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { root.gutter-clicked(floor((self.mouse-y - root.pad) / root.lh)); }
-            }
-        }
 
-        // Depurador: puntos rojos en el margen y la línea donde está parado.
-        for b in root.breakpoints: Rectangle {
-            x: 3px;
-            y: root.pad + b * root.lh + (root.lh - self.height) / 2;
-            width: min(10px, root.lh - 4px);
-            height: self.width;
-            border-radius: self.width / 2;
-            background: #e51400;
-        }
-        if root.debug-line >= 0: Rectangle {
-            x: 0;
-            y: root.pad + root.debug-line * root.lh;
-            width: fl.content-width;
-            height: root.lh;
-            background: #ffcc0030;
-            Text {
-                x: 2px;
+            for g in root.git-marks: Rectangle {
+                x: root.gutter - 7px;
+                y: root.pad + g.line * root.lh - (g.kind == "del" ? 3px : 0);
+                width: g.kind == "del" ? 6px : 3px;
+                height: g.kind == "del" ? 6px : g.count * root.lh;
+                border-radius: g.kind == "del" ? 3px : 0;
+                background: g.kind == "add" ? Theme.added : g.kind == "mod" ? Theme.modified : Theme.removed;
+            }
+
+            // Conflictos: fondo de cada zona por debajo del texto. Las líneas van en coordenadas del
+            // documento, como git-marks: el Flickable mide el documento entero aunque haya ventana.
+            for z in root.conflict-zones: Rectangle {
+                x: root.gutter;
+                y: root.pad + z.line * root.lh;
+                width: fl.content-width - root.gutter;
+                height: z.count * root.lh;
+                background: z.kind == "ours" ? #2ea04326 : z.kind == "theirs" ? #2f81f726 : z.kind == "base" ? #8b949e1a : #8b949e14;
+            }
+
+            for m in root.marks: Rectangle {
+                x: root.gutter + m.col * root.cw;
+                y: root.pad + m.line * root.lh;
+                width: max(2px, m.len * root.cw);
                 height: root.lh;
-                text: "▶";
-                color: #ffcc00;
-                font-size: root.font-size - 3px;
-                vertical-alignment: center;
+                border-radius: 2px;
+                background: m.current ? Theme.find.with-alpha(0.38) : Theme.find.with-alpha(0.16);
+                border-width: m.current ? 1px : 0;
+                border-color: Theme.find;
             }
-        }
 
-        if root.blame-text != "": Text {
-            x: root.gutter + (root.blame-col + 4) * root.cw;
-            y: root.pad + root.blame-line * root.lh;
-            text: root.blame-text;
-            color: Theme.muted;
-            font-family: root.font;
-            font-size: root.font-size;
-        }
-
-        for g in root.git-marks: Rectangle {
-            x: root.gutter - 7px;
-            y: root.pad + g.line * root.lh - (g.kind == "del" ? 3px : 0);
-            width: g.kind == "del" ? 6px : 3px;
-            height: g.kind == "del" ? 6px : g.count * root.lh;
-            border-radius: g.kind == "del" ? 3px : 0;
-            background: g.kind == "add" ? Theme.added : g.kind == "mod" ? Theme.modified : Theme.removed;
-        }
-
-        // Conflictos: fondo de cada zona por debajo del texto. Las líneas van en coordenadas del
-        // documento, como git-marks: el Flickable mide el documento entero aunque haya ventana.
-        for z in root.conflict-zones: Rectangle {
-            x: root.gutter;
-            y: root.pad + z.line * root.lh;
-            width: fl.content-width - root.gutter;
-            height: z.count * root.lh;
-            background: z.kind == "ours" ? #2ea04326 : z.kind == "theirs" ? #2f81f726 : z.kind == "base" ? #8b949e1a : #8b949e14;
-        }
-
-        for m in root.marks: Rectangle {
-            x: root.gutter + m.col * root.cw;
-            y: root.pad + m.line * root.lh;
-            width: max(2px, m.len * root.cw);
-            height: root.lh;
-            border-radius: 2px;
-            background: m.current ? Theme.find.with-alpha(0.38) : Theme.find.with-alpha(0.16);
-            border-width: m.current ? 1px : 0;
-            border-color: Theme.find;
-        }
-
-        for s in root.selection: Rectangle {
-            x: root.gutter + s.col * root.cw;
-            y: root.pad + s.line * root.lh;
-            width: s.len * root.cw;
-            height: root.lh;
-            background: Theme.accent.with-alpha(0.35);
-        }
-        for s in root.extra-selection: Rectangle {
-            x: root.gutter + s.col * root.cw;
-            y: root.pad + s.line * root.lh;
-            width: s.len * root.cw;
-            height: root.lh;
-            background: Theme.accent.with-alpha(0.35);
-        }
-
-        // Subrayado de errores y avisos.
-        for d in root.diags: Rectangle {
-            x: root.gutter + d.col * root.cw;
-            y: root.pad + d.line * root.lh + root.lh - 2px;
-            width: max(root.cw, d.len * root.cw);
-            height: 2px;
-            background: d.severity == 1 ? Theme.removed : d.severity == 2 ? Theme.find : Theme.modified;
-            opacity: d.severity <= 2 ? 1 : 0.6;
-        }
-
-        for r in root.runs: Text {
-            x: root.gutter + r.col * root.cw;
-            y: root.pad + r.line * root.lh;
-            text: r.text;
-            color: r.color;
-            font-family: root.font;
-            font-size: root.font-size;
-        }
-
-        input := TextInput {
-            x: root.gutter;
-            y: root.pad + root.win-line * root.lh;
-            width: max(fl.width - root.gutter, self.preferred-width + 40px);
-            height: self.preferred-height + 4px;
-            text <=> root.text;
-            single-line: false;
-            wrap: no-wrap;
-            read-only: root.read-only;
-            font-family: root.font;
-            font-size: root.font-size;
-            color: root.highlight ? transparent : Theme.text;
-            selection-background-color: root.highlight ? #4b5b7899 : Theme.selection;
-            selection-foreground-color: root.highlight ? transparent : Theme.text;
-            edited => {
-                root.edited(self.text, self.cursor-position-byte-offset);
+            for s in root.selection: Rectangle {
+                x: root.gutter + s.col * root.cw;
+                y: root.pad + s.line * root.lh;
+                width: s.len * root.cw;
+                height: root.lh;
+                background: Theme.accent.with-alpha(0.35);
             }
-            // Mantener el cursor a la vista y avisar de su posición.
-            cursor-position-changed(p) => {
-                // p es relativo al TextInput: con la ventana, se suma dónde empieza.
-                root.caret-col = root.cw > 0px ? p.x / root.cw : 0;
-                root.caret-row = (root.lh > 0px ? round(p.y / root.lh) : 0) + root.win-line;
-                if (!root.quiet) {
-                    if (p.x + root.gutter + fl.content-x < root.gutter + 8px) {
-                        fl.content-x = min(0px, -p.x + 8px);
-                    } else if (p.x + root.gutter + fl.content-x > fl.width - 30px) {
-                        fl.content-x = min(0px, max(fl.width - fl.content-width, fl.width - 30px - p.x - root.gutter));
-                    }
-                    if (root.caret-y + root.pad + fl.content-y < 0px) {
-                        fl.content-y = min(0px, -root.caret-y - root.pad);
-                    } else if (root.caret-y + root.pad + root.lh + fl.content-y > fl.height - 8px) {
-                        fl.content-y = min(0px, max(fl.height - fl.content-height, fl.height - 8px - root.caret-y - root.pad - root.lh));
-                    }
+            for s in root.extra-selection: Rectangle {
+                x: root.gutter + s.col * root.cw;
+                y: root.pad + s.line * root.lh;
+                width: s.len * root.cw;
+                height: root.lh;
+                background: Theme.accent.with-alpha(0.35);
+            }
+
+            // Subrayado de errores y avisos.
+            for d in root.diags: Rectangle {
+                x: root.gutter + d.col * root.cw;
+                y: root.pad + d.line * root.lh + root.lh - 2px;
+                width: max(root.cw, d.len * root.cw);
+                height: 2px;
+                background: d.severity == 1 ? Theme.removed : d.severity == 2 ? Theme.find : Theme.modified;
+                opacity: d.severity <= 2 ? 1 : 0.6;
+            }
+
+            for r in root.runs: Text {
+                x: root.gutter + r.col * root.cw;
+                y: root.pad + r.line * root.lh;
+                text: r.text;
+                color: r.color;
+                font-family: root.font;
+                font-size: root.font-size;
+            }
+
+            input := TextInput {
+                x: root.gutter;
+                y: root.pad + root.win-line * root.lh;
+                width: max(fl.width - root.gutter, self.preferred-width + 40px);
+                height: self.preferred-height + 4px;
+                text <=> root.text;
+                single-line: false;
+                wrap: no-wrap;
+                read-only: root.read-only;
+                font-family: root.font;
+                font-size: root.font-size;
+                color: root.highlight ? transparent : Theme.text;
+                selection-background-color: root.highlight ? #4b5b7899 : Theme.selection;
+                selection-foreground-color: root.highlight ? transparent : Theme.text;
+                edited => {
+                    root.edited(self.text, self.cursor-position-byte-offset);
                 }
-                root.cursor-moved(self.cursor-position-byte-offset);
+                // Mantener el cursor a la vista y avisar de su posición.
+                cursor-position-changed(p) => {
+                        // p es relativo al TextInput: con la ventana, se suma dónde empieza.
+                    root.caret-col = root.cw > 0px ? p.x / root.cw : 0;
+                    root.caret-row = (root.lh > 0px ? round(p.y / root.lh) : 0) + root.win-line;
+                    if (!root.quiet) {
+                        if (p.x + root.gutter + fl.content-x < root.gutter + 8px) {
+                            fl.content-x = min(0px, -p.x + 8px);
+                        } else if (p.x + root.gutter + fl.content-x > fl.width - 30px) {
+                            fl.content-x = min(0px, max(fl.width - fl.content-width, fl.width - 30px - p.x - root.gutter));
+                        }
+                        if (root.caret-y + root.pad + fl.content-y < 0px) {
+                            fl.content-y = min(0px, -root.caret-y - root.pad);
+                        } else if (root.caret-y + root.pad + root.lh + fl.content-y > fl.height - 8px) {
+                            fl.content-y = min(0px, max(fl.height - fl.content-height, fl.height - 8px - root.caret-y - root.pad - root.lh));
+                        }
+                    }
+                    root.cursor-moved(self.cursor-position-byte-offset);
+                }
             }
-        }
 
-        // Las líneas marcadoras (<<<<<<< ======= >>>>>>>) se atenúan con un velo del color de fondo.
-        for z in root.conflict-zones: Rectangle {
-            x: root.gutter;
-            y: root.pad + z.line * root.lh;
-            width: z.kind == "marker" ? fl.content-width - root.gutter : 0px;
-            height: z.kind == "marker" ? z.count * root.lh : 0px;
-            background: Theme.bg.with-alpha(0.55);
-        }
+            // Las líneas marcadoras (<<<<<<< ======= >>>>>>>) se atenúan con un velo del color de fondo.
+            for z in root.conflict-zones: Rectangle {
+                x: root.gutter;
+                y: root.pad + z.line * root.lh;
+                width: z.kind == "marker" ? fl.content-width - root.gutter : 0px;
+                height: z.kind == "marker" ? z.count * root.lh : 0px;
+                background: Theme.bg.with-alpha(0.55);
+            }
 
-        // Clic debajo del texto: el cursor va al final, como en VS Code (la caja
-        // de texto sólo mide lo que el texto; fuera de él Slint elegía una línea al azar).
-        TouchArea {
-            x: root.gutter;
-            // Debajo de la última línea del documento (con la ventana, el TextInput no llega).
-            y: max(input.y + input.height, root.pad + root.line-count * root.lh);
-            width: input.width;
-            height: max(0px, fl.content-height - self.y);
-            mouse-cursor: MouseCursor.text;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                    if (root.windowed) {
-                        root.menu-command("editor-doc-end");
-                    } else {
-                        input.focus();
-                        input.set-selection-offsets(2147483647, 2147483647);
+            // Clic debajo del texto: el cursor va al final, como en VS Code (la caja
+            // de texto sólo mide lo que el texto; fuera de él Slint elegía una línea al azar).
+            TouchArea {
+                x: root.gutter;
+                // Debajo de la última línea del documento (con la ventana, el TextInput no llega).
+                y: max(input.y + input.height, root.pad + root.line-count * root.lh);
+                width: input.width;
+                height: max(0px, fl.content-height - self.y);
+                mouse-cursor: MouseCursor.text;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        if (root.windowed) {
+                            root.menu-command("editor-doc-end");
+                        } else {
+                            input.focus();
+                            input.set-selection-offsets(2147483647, 2147483647);
+                        }
                     }
                 }
             }
-        }
 
-        // Cursor propio (el del TextInput es transparente con resaltado).
-        if root.highlight && input.has-focus: Rectangle {
-            x: root.gutter + root.caret-x;
-            y: root.pad + root.caret-y;
-            width: 2px;
-            height: root.lh;
-            background: Theme.accent;
-        }
+            // Cursor propio (el del TextInput es transparente con resaltado).
+            if root.highlight && input.has-focus: Rectangle {
+                x: root.gutter + root.caret-x;
+                y: root.pad + root.caret-y;
+                width: 2px;
+                height: root.lh;
+                background: Theme.accent;
+            }
 
-        for c in root.cursors: Rectangle {
-            x: root.gutter + c.col * root.cw;
-            y: root.pad + c.line * root.lh;
-            width: 2px;
-            height: root.lh;
-            background: c.color;
-            if c.alias != "": Rectangle {
-                x: 0;
-                y: c.line == 0 ? root.lh : -14px;
-                height: 14px;
-                width: tag.preferred-width + 8px;
+            for c in root.cursors: Rectangle {
+                x: root.gutter + c.col * root.cw;
+                y: root.pad + c.line * root.lh;
+                width: 2px;
+                height: root.lh;
                 background: c.color;
-                border-radius: 3px;
-                tag := Text {
-                    x: 4px;
-                    height: parent.height;
-                    vertical-alignment: center;
-                    text: c.alias;
-                    font-size: 10px;
-                    color: #1e2127;
+                if c.alias != "": Rectangle {
+                    x: 0;
+                    y: c.line == 0 ? root.lh : -14px;
+                    height: 14px;
+                    width: tag.preferred-width + 8px;
+                    background: c.color;
+                    border-radius: 3px;
+                    tag := Text {
+                        x: 4px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: c.alias;
+                        font-size: 10px;
+                        color: #1e2127;
+                    }
                 }
             }
         }

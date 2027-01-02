@@ -29,6 +29,34 @@ thread_local! {
     static PREV: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// (primera línea, líneas) que muestra el margen ahora.
     static GUTTER: Cell<(usize, usize)> = const { Cell::new((usize::MAX, 0)) };
+    /// Un hold_quiet está en marcha.
+    static HOLD: Cell<bool> = const { Cell::new(false) };
+    /// El cursor quedó fuera de la ventana (se bajó con la rueda lejos de él): en el TextInput
+    /// está pegado al borde de la ventana, y si el editor lo siguiera, la vista saltaría a ese
+    /// borde. No se sigue hasta que vuelva (una tecla lo trae, un clic lo pone en otro sitio).
+    static OUT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// El editor sigue al cursor sólo si está en el TextInput de verdad (no pegado al borde).
+fn follows(w: &Win, c: usize) -> bool {
+    !w.windowed() || w.contains(c)
+}
+
+fn apply_quiet(ui: &MainWindow) {
+    ui.set_editor_quiet(HOLD.with(|h| h.get()) || OUT.with(|o| o.get()));
+}
+
+/// Tras un aviso del TextInput (selección de antes y de ahora): ¿hay que rehacer la ventana
+/// alrededor del cursor? Sólo si el cursor se movió de verdad (tecla, clic) y se acerca al
+/// borde. Si no se movió, el aviso es de la selección que puso vista.rs al rehacer la ventana
+/// (con la rueda): rehacerla otra vez alrededor del cursor llevaba la vista hasta él, el
+/// «rebote» al bajar más de unas 110 líneas desde donde estaba el cursor.
+fn rebuild_for_caret(w: &Win, before: (usize, usize), now: (usize, usize), line: impl FnOnce() -> usize) -> bool {
+    if now == before || !w.windowed() || !w.contains(now.1) {
+        return false;
+    }
+    let line = line();
+    (line < w.line + EDGE && w.line > 0) || (line + EDGE >= w.line + w.lines && w.line + w.lines < w.total)
 }
 
 pub fn win() -> Win {
@@ -58,6 +86,8 @@ pub fn gutter(ui: &MainWindow) {
 pub fn clear(ui: &MainWindow) {
     WIN.with(|w| w.set(Win::EMPTY));
     SEL.with(|s| s.set((0, 0)));
+    OUT.with(|o| o.set(false));
+    apply_quiet(ui);
     ui.set_editor_windowed(false);
     ui.set_editor_win_line(0);
     ui.set_editor_text("".into());
@@ -102,6 +132,8 @@ fn put_selection(ui: &MainWindow, a: usize, c: usize, quiet: bool) {
     if quiet {
         hold_quiet(ui);
     }
+    OUT.with(|o| o.set(!follows(&w, c)));
+    apply_quiet(ui);
     ui.invoke_editor_show(w.local(a) as i32, w.local(c) as i32);
 }
 
@@ -117,13 +149,15 @@ pub fn hold_quiet(ui: &MainWindow) {
         g.set(g.get() + 1);
         g.get()
     });
-    ui.set_editor_quiet(true);
+    HOLD.with(|h| h.set(true));
+    apply_quiet(ui);
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
         if QUIET_GEN.with(|g| g.get()) == mine
             && let Some(ui) = weak.upgrade()
         {
-            ui.set_editor_quiet(false);
+            HOLD.with(|h| h.set(false));
+            apply_quiet(&ui);
         }
     });
 }
@@ -231,13 +265,14 @@ pub fn cursor_moved(ui: &MainWindow) {
     sync(ui);
     PREV.with(|s| s.set(before));
     let w = win();
-    let c = SEL.with(|s| s.get()).1;
-    if !w.windowed() || !w.contains(c) {
-        return;
+    let now = SEL.with(|s| s.get());
+    let c = now.1;
+    // Un clic dentro de la ventana con el cursor fuera: el cursor vuelve y se sigue otra vez.
+    if now != before && OUT.with(|o| o.get()) && follows(&w, c) {
+        OUT.with(|o| o.set(false));
+        apply_quiet(ui);
     }
-    let line = line_of(c);
-    let near = (line < w.line + EDGE && w.line > 0) || (line + EDGE >= w.line + w.lines && w.line + w.lines < w.total);
-    if near {
+    if rebuild_for_caret(&w, before, now, || line_of(c)) {
         let weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             if let Some(ui) = weak.upgrade() {
@@ -349,5 +384,75 @@ pub fn menu(ui: &MainWindow, rpc: &Rpc, id: &str) {
             ui.invoke_editor_focus();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(lines: usize) -> String {
+        (0..lines).map(|i| format!("línea {i}\n")).collect()
+    }
+
+    fn off_of_line(view: &str, line: usize) -> usize {
+        view.match_indices('\n').nth(line.wrapping_sub(1)).map_or(0, |(i, _)| i + 1)
+    }
+
+    /// Bajar (y subir) con la rueda por un archivo de 2000 líneas con el cursor en la 300:
+    /// cada vez que la ventana se rehace, vista.rs vuelve a poner la selección y el TextInput
+    /// avisa sin que el cursor se haya movido. Antes, ese aviso rehacía la ventana alrededor
+    /// del cursor (y la vista saltaba a él) cuando quedaba cerca del borde de la ventana nueva.
+    #[test]
+    fn la_rueda_no_rebota_al_cursor() {
+        let view = doc(2000);
+        let count = 40;
+        let caret = off_of_line(&view, 300);
+        let line_of = |v: usize| view[..v].matches('\n').count();
+        let mut w = editor::window_for(&view, 0, count);
+        let (mut rehechas, mut cerca_del_borde, mut fuera) = (0, 0, 0);
+        let firsts: Vec<usize> = (0..1960).chain((0..1960).rev()).collect();
+        for first in firsts {
+            let need = (first < w.line + EDGE && w.line > 0) || (first + count + EDGE > w.line + w.lines && w.line + w.lines < w.total);
+            if !need {
+                continue;
+            }
+            w = editor::window_for(&view, first, count);
+            rehechas += 1;
+            let sel = (caret, caret);
+            // El aviso del TextInput tras poner la selección: la misma que había.
+            assert!(!rebuild_for_caret(&w, sel, sel, || line_of(caret)), "rebote con la ventana {w:?} (vista en la línea {first})");
+            let line = line_of(caret);
+            if w.contains(caret) && ((line < w.line + EDGE && w.line > 0) || (line + EDGE >= w.line + w.lines && w.line + w.lines < w.total)) {
+                cerca_del_borde += 1;
+            }
+            // Con el cursor fuera, el editor no lo sigue (está pegado al borde de la ventana).
+            if !w.contains(caret) {
+                fuera += 1;
+                assert!(!follows(&w, caret));
+            }
+        }
+        assert!(rehechas > 20, "la prueba no llegó a rehacer la ventana ({rehechas})");
+        // El caso que rebotaba de verdad aparece en el recorrido.
+        assert!(cerca_del_borde > 0 && fuera > 0, "cerca del borde {cerca_del_borde}, fuera {fuera}");
+    }
+
+    /// Con el teclado el cursor sí se mueve: al acercarse al borde, la ventana le sigue.
+    #[test]
+    fn el_cursor_movido_al_borde_rehace_la_ventana() {
+        let view = doc(2000);
+        let line_of = |v: usize| view[..v].matches('\n').count();
+        let w = editor::window_for(&view, 600, 40);
+        assert!(w.windowed() && w.line == 450, "{w:?}");
+        let (from, to) = (off_of_line(&view, 600), off_of_line(&view, w.line + 10));
+        assert!(rebuild_for_caret(&w, (from, from), (to, to), || line_of(to)));
+        // En medio de la ventana no hace falta.
+        let mid = off_of_line(&view, 601);
+        assert!(!rebuild_for_caret(&w, (from, from), (mid, mid), || line_of(mid)));
+        // Documento pequeño (sin ventana): nunca.
+        let small = doc(100);
+        let ws = editor::window_for(&small, 0, 40);
+        assert!(!ws.windowed() && follows(&ws, 5));
+        assert!(!rebuild_for_caret(&ws, (0, 0), (5, 5), || 0));
     }
 }

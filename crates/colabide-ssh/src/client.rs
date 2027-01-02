@@ -598,7 +598,9 @@ fn preferred_host_keys(known: &[Algorithm]) -> Vec<Algorithm> {
 }
 
 fn client_config(target: &Target, options: &ConnectOptions) -> client::Config {
-    let mut config = client::Config { nodelay: true, ..Default::default() };
+    // Config es #[non_exhaustive] desde russh 0.67: se parte de default() y se cambia el campo.
+    let mut config = client::Config::default();
+    config.nodelay = true;
     if target.keepalive_secs > 0 {
         config.keepalive_interval = Some(Duration::from_secs(u64::from(target.keepalive_secs)));
         config.keepalive_max = 3;
