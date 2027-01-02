@@ -19,7 +19,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 bytes = "1"
 # Integridad y verificación (sustituye a ClamAV obligatorio, ver docs/file-verification.md)
 blake3 = "1"
-infer = "0.19"
+infer = "0.22"
 sha2 = "0.11"
 # Red y TLS (mismo stack que LocalSend: rustls + ring, sin OpenSSL)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
