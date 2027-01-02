@@ -29,7 +29,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "htt
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 socket2 = "0.6"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 getrandom = "0.3"
 # Fase 3 (ya en la caché local, sin descargas nuevas)
 ring = "0.17"
