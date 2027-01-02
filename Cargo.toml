@@ -19,7 +19,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 bytes = "1"
 # Integridad y verificación (sustituye a ClamAV obligatorio, ver docs/file-verification.md)
 blake3 = "1"
-infer = "0.19"
+infer = "0.22"
 sha2 = "0.11"
 # Red y TLS (mismo stack que LocalSend: rustls + ring, sin OpenSSL)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -29,8 +29,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "htt
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 socket2 = "0.6"
-chacha20poly1305 = "0.10"
-getrandom = "0.3"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
 # Fase 3 (ya en la caché local, sin descargas nuevas)
 ring = "0.17"
 # Conexión por internet (Fase 7.1): QUIC por clave pública, NAT y relay. Con ring, sin métricas.
@@ -46,7 +46,7 @@ yara-x = { version = "1.25", default-features = false, features = ["constant-fol
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 wat = "1"
 # Manifiestos de extensión (ya estaba en el árbol por cbindgen)
-toml = "0.9"
+toml = "1.2"
 # Resaltado exacto en la UI
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
